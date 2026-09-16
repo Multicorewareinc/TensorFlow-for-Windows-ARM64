@@ -16,11 +16,11 @@ limitations under the License.
 #include "tensorflow/compiler/mlir/lite/python/slim_model_importer.h"
 
 #include <algorithm>
-#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
 #include <ios>
+#include <iosfwd>
 #include <memory>
 #include <optional>
 #include <string>
@@ -68,35 +68,31 @@ using ::mlir::ModuleOp;
 using ::mlir::OwningOpRef;
 using ::mlir::func::FuncOp;
 
-// Reads `count` bytes starting at `offset` in `file` into `dst`.
-// Replaces the previous POSIX pread()-based implementation so this file has
-// no dependency on <unistd.h>/<fcntl.h>/<sys/stat.h>, which are unavailable
-// under MSVC/clang-cl (used for the Windows ARM64 toolchain). std::ifstream
-// with seekg()/read() gives identical behavior on POSIX and Windows.
-absl::Status PreadAll(std::ifstream& file, char* dst, size_t count,
-                      size_t offset) {
-  file.clear();  // reset any prior eof/fail bits before seeking
+absl::Status ReadFileSlice(std::ifstream& file, char* dst, size_t count,
+                           uint64_t offset) {
   file.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
   if (!file) {
     return absl::InternalError(
-        absl::StrCat("Failed to seek to offset ", offset));
+        absl::StrCat("Failed to seek in weights file to offset ", offset));
   }
-
-  file.read(dst, static_cast<std::streamsize>(count));
-  if (!file) {
-    if (file.eof()) {
+  size_t total_read = 0;
+  while (total_read < count) {
+    // Read in chunks of at most 1GB to avoid signed streamsize overflow limits.
+    size_t chunk_size =
+        std::min<size_t>(count - total_read, 1024 * 1024 * 1024);
+    file.read(dst + total_read, static_cast<std::streamsize>(chunk_size));
+    if (!file) {
       return absl::InternalError(absl::StrCat(
-          "Unexpected EOF while reading weight at offset ", offset,
-          ": expected ", count, " bytes"));
+          "Failed to read ", chunk_size, " bytes from weights file at offset ",
+          offset + total_read));
     }
-    return absl::InternalError(
-        absl::StrCat("Failed to read ", count, " bytes at offset ", offset));
+    total_read += chunk_size;
   }
   return absl::OkStatus();
 }
 
 absl::Status InjectMappedArg(FuncOp func, int arg_idx, size_t offset,
-                             std::ifstream& weights_file, size_t file_size,
+                             std::ifstream& weights_file, uint64_t file_size,
                              llvm::DenseMap<uint64_t, mlir::Attribute>& cache) {
   if (arg_idx < 0 || arg_idx >= (int)func.getNumArguments()) {
     return absl::InvalidArgumentError(
@@ -128,8 +124,8 @@ absl::Status InjectMappedArg(FuncOp func, int arg_idx, size_t offset,
       auto blob = mlir::HeapAsmResourceBlob::allocate(
           packed_bytes, /*align=*/64, /*dataIsMutable=*/true);
       auto status =
-          PreadAll(weights_file, const_cast<char*>(blob.getData().data()),
-                   packed_bytes, offset);
+          ReadFileSlice(weights_file, const_cast<char*>(blob.getData().data()),
+                        packed_bytes, offset);
       if (!status.ok()) return status;
       std::string blob_name = absl::StrCat("dense_resource_off_", offset);
       attr = mlir::DenseResourceElementsAttr::get(shaped_type, blob_name,
@@ -137,7 +133,7 @@ absl::Status InjectMappedArg(FuncOp func, int arg_idx, size_t offset,
     } else {
       std::vector<char> small_buf(packed_bytes);
       auto status =
-          PreadAll(weights_file, small_buf.data(), packed_bytes, offset);
+          ReadFileSlice(weights_file, small_buf.data(), packed_bytes, offset);
       if (!status.ok()) return status;
       attr = mlir::DenseElementsAttr::getFromRawBuffer(
           shaped_type, llvm::ArrayRef<char>(small_buf.data(), packed_bytes));
@@ -154,7 +150,7 @@ absl::Status InjectMappedArg(FuncOp func, int arg_idx, size_t offset,
 }
 
 absl::Status InjectWeights(ModuleOp module, std::ifstream& weights_file,
-                           size_t file_size,
+                           uint64_t file_size,
                            const llvm::json::Object& metadata) {
   llvm::DenseMap<uint64_t, mlir::Attribute> cache;
 
@@ -183,9 +179,9 @@ absl::Status InjectWeights(ModuleOp module, std::ifstream& weights_file,
       std::optional<int64_t> offset = arg_obj->getInteger("offset");
 
       if (arg_index && offset) {
-        auto status = InjectMappedArg(func, *arg_index,
-                                      static_cast<size_t>(*offset),
-                                      weights_file, file_size, cache);
+        auto status =
+            InjectMappedArg(func, *arg_index, static_cast<size_t>(*offset),
+                            weights_file, file_size, cache);
         if (!status.ok()) return status;
         args_to_erase.push_back(*arg_index);
       }
@@ -316,30 +312,18 @@ absl::StatusOr<OwningOpRef<ModuleOp>> LoadSlimModel(
       llvm::StringRef(model_dir.data(), model_dir.size()));
   llvm::sys::path::append(weights_path_buf, "params.bin");
   std::string weights_path = std::string(weights_path_buf.str());
-
-  std::ifstream weights_file(weights_path,
-                             std::ios::binary | std::ios::in);
-  if (weights_file.is_open()) {
+  std::ifstream weights_file(weights_path, std::ios::binary);
+  if (weights_file) {
+    weights_file.rdbuf()->pubsetbuf(nullptr, 0);
     weights_file.seekg(0, std::ios::end);
-    if (!weights_file) {
-      return absl::InternalError(
-          absl::StrCat("Failed to seek weights file '", weights_path, "'"));
-    }
-    std::streamoff end_pos = weights_file.tellg();
+    std::streampos end_pos = weights_file.tellg();
     if (end_pos < 0) {
       return absl::InternalError(absl::StrCat(
           "Failed to determine size of weights file '", weights_path, "'"));
     }
-    size_t file_size = static_cast<size_t>(end_pos);
-    weights_file.seekg(0, std::ios::beg);
-    if (!weights_file) {
-      return absl::InternalError(
-          absl::StrCat("Failed to rewind weights file '", weights_path, "'"));
-    }
-
+    uint64_t file_size = static_cast<uint64_t>(end_pos);
     auto status =
         InjectWeights(*combined_module, weights_file, file_size, *metadata_obj);
-    weights_file.close();
     if (!status.ok()) return status;
   }
   // If the weights file does not exist, std::ifstream simply fails to open

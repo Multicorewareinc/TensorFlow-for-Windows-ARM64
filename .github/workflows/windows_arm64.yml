@@ -151,6 +151,13 @@ jobs:
               }
             }
             $exit = $p.ExitCode
+            # The server can also die right after starting ("Server terminated
+            # abruptly", WSA error 10054). That is not a build error, so retry.
+            if ($exit -ne 0 -and (Select-String -Path $out, $err -Pattern 'Server terminated abruptly' -Quiet)) {
+              Write-Host "Bazel server terminated abruptly at startup; retrying."
+              Start-Sleep -Seconds 5
+              continue
+            }
             break
           }
           if ($exit -ne 0) { throw "Bazel build failed (exit $exit)" }

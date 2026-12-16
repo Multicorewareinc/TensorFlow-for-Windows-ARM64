@@ -92,18 +92,68 @@ jobs:
           # "setup" in the name (modify_setup_py_binary.exe) as needing elevation.
           # Non-admin runners need RunAsInvoker, and Bazel actions must inherit it.
           $env:__COMPAT_LAYER = "RunAsInvoker"
-          # Bazel's JVM wedges here with virtual threads enabled, so turn them off.
-          bazel --output_user_root=C:/b2 `
-            --host_jvm_args=-Djava.lang.Thread.allowVirtualThreads=false `
-            build `
-            --config=release_cpu_windows_arm64 `
-            --action_env=__COMPAT_LAYER=RunAsInvoker `
-            --host_action_env=__COMPAT_LAYER=RunAsInvoker `
-            --experimental_worker_for_repo_fetching=off `
-            --repo_env=HERMETIC_PYTHON_VERSION=3.13 `
-            --repo_env=TF_PYTHON_VERSION=3.13 `
-            --verbose_failures `
-            ${{ inputs.target || '//tensorflow/tools/pip_package:wheel' }}
+          # Bazel's JVM sometimes wedges on a cold start on this machine (no output,
+          # no CPU, all threads waiting). Turn off virtual threads, and watch the
+          # output: if nothing is written for 5 minutes, kill the Bazel server and retry.
+          $target = '${{ inputs.target || '//tensorflow/tools/pip_package:wheel' }}'
+          $bazelArgs = @(
+            "--output_user_root=C:/b2",
+            "--host_jvm_args=-Djava.lang.Thread.allowVirtualThreads=false",
+            "build", "--config=release_cpu_windows_arm64",
+            "--action_env=__COMPAT_LAYER=RunAsInvoker",
+            "--host_action_env=__COMPAT_LAYER=RunAsInvoker",
+            "--experimental_worker_for_repo_fetching=off",
+            "--repo_env=HERMETIC_PYTHON_VERSION=3.13",
+            "--repo_env=TF_PYTHON_VERSION=3.13",
+            "--verbose_failures", "--curses=no", "--progress_report_interval=30",
+            $target)
+          $bazel = (Get-Command bazel).Source
+          $out = Join-Path $env:RUNNER_TEMP "bazel.out"
+          $err = Join-Path $env:RUNNER_TEMP "bazel.err"
+          $exit = 1
+          for ($try = 1; $try -le 4; $try++) {
+            Write-Host "=== Bazel attempt $try ==="
+            Remove-Item $out, $err -ErrorAction SilentlyContinue
+            $p = Start-Process $bazel -ArgumentList $bazelArgs -NoNewWindow -PassThru `
+                   -RedirectStandardOutput $out -RedirectStandardError $err
+            $pos = @{ $out = 0L; $err = 0L }
+            $last = Get-Date
+            $hung = $false
+            while (-not $p.HasExited) {
+              Start-Sleep -Seconds 5
+              foreach ($f in @($out, $err)) {
+                if (-not (Test-Path $f)) { continue }
+                $fs = [System.IO.File]::Open($f, 'Open', 'Read', 'ReadWrite')
+                $null = $fs.Seek($pos[$f], 'Begin')
+                $text = (New-Object System.IO.StreamReader($fs)).ReadToEnd()
+                $pos[$f] = $fs.Position
+                $fs.Close()
+                if ($text) { Write-Host -NoNewline $text; $last = Get-Date }
+              }
+              if (((Get-Date) - $last).TotalSeconds -gt 300) { $hung = $true; break }
+            }
+            if ($hung) {
+              Write-Host "No Bazel output for 5 minutes; killing the server and retrying."
+              Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+              Get-CimInstance Win32_Process |
+                Where-Object { $_.Name -in 'java.exe','bazel.exe' -and $_.CommandLine -match 'b2' } |
+                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+              Start-Sleep -Seconds 5
+              continue
+            }
+            # Flush whatever was written after the last poll.
+            foreach ($f in @($out, $err)) {
+              if (Test-Path $f) {
+                $fs = [System.IO.File]::Open($f, 'Open', 'Read', 'ReadWrite')
+                $null = $fs.Seek($pos[$f], 'Begin')
+                Write-Host -NoNewline (New-Object System.IO.StreamReader($fs)).ReadToEnd()
+                $fs.Close()
+              }
+            }
+            $exit = $p.ExitCode
+            break
+          }
+          if ($exit -ne 0) { throw "Bazel build failed (exit $exit)" }
 
       - name: Verify generated wheel
         if: success() && (inputs.target == '' || inputs.target == '//tensorflow/tools/pip_package:wheel')

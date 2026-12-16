@@ -114,7 +114,7 @@ jobs:
           for ($try = 1; $try -le 4; $try++) {
             Write-Host "=== Bazel attempt $try ==="
             Remove-Item $out, $err -ErrorAction SilentlyContinue
-            $p = Start-Process $bazel -ArgumentList $bazelArgs -NoNewWindow -PassThru `
+            $p = Start-Process $bazel -ArgumentList $bazelArgs -WindowStyle Hidden -PassThru `
                    -RedirectStandardOutput $out -RedirectStandardError $err
             $pos = @{ $out = 0L; $err = 0L }
             $last = Get-Date

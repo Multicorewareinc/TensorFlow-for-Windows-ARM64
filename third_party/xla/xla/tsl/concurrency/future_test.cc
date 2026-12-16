@@ -15,6 +15,7 @@ limitations under the License.
 
 #include "xla/tsl/concurrency/future.h"
 
+#include <any>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -172,6 +173,32 @@ TEST(FutureTest, CopyableFuture) {
   promise.Set(42);
   EXPECT_TRUE(copy_constructed.IsReady());
   EXPECT_TRUE(copy_assigned.IsReady());
+}
+
+// `std::any` is constructible from any copy-constructible type, so checking
+// whether Future<std::any> is copy-constructible must not ask whether
+// `std::any` is constructible from the future itself (a recursive constraint).
+TEST(FutureTest, CopyableFutureOfAny) {
+  struct Holder {
+    Future<std::any> future;
+  };
+
+  auto [promise, future] = MakePromise<std::any>();
+  Holder holder{future};
+
+  Future<std::any> copy_constructed(future);
+  Future<std::any> copy_assigned = future;
+  auto captured = [holder] { return holder.future.IsReady(); };
+
+  EXPECT_FALSE(copy_constructed.IsReady());
+  EXPECT_FALSE(copy_assigned.IsReady());
+  EXPECT_FALSE(captured());
+  promise.Set(std::any(42));
+  EXPECT_TRUE(copy_constructed.IsReady());
+  EXPECT_TRUE(copy_assigned.IsReady());
+  EXPECT_TRUE(captured());
+  ASSERT_OK(copy_constructed.Await());
+  EXPECT_EQ(std::any_cast<int>(*copy_constructed.Await()), 42);
 }
 
 TEST(FutureTest, MoveConstructedFuture) {
@@ -1085,6 +1112,25 @@ TEST(FutureTest, JoinCopyableFuturesError) {
 
   EXPECT_TRUE(join_two.IsReady());
   EXPECT_EQ(join_two.Await().status(), absl::InternalError("error0"));
+}
+
+TEST(FutureTest, JoinEmptyCopyableFutures) {
+  std::vector<Future<int32_t>> futures;
+  Future<std::vector<int32_t>> join = JoinFutures<int32_t>(futures);
+  ASSERT_TRUE(join.IsValid());
+  EXPECT_TRUE(join.IsReady());
+  ASSERT_OK_AND_ASSIGN(std::vector<int32_t> v, join.Await());
+  EXPECT_TRUE(v.empty());
+}
+
+TEST(FutureTest, JoinEmptyMoveOnlyFutures) {
+  std::vector<Future<std::unique_ptr<int32_t>>> futures;
+  Future<std::vector<std::unique_ptr<int32_t>>> join =
+      JoinFutures<std::unique_ptr<int32_t>>(absl::MakeSpan(futures));
+  ASSERT_TRUE(join.IsValid());
+  EXPECT_TRUE(join.IsReady());
+  ASSERT_OK_AND_ASSIGN(auto v, std::move(join).Await());
+  EXPECT_TRUE(v.empty());
 }
 
 TEST(FutureTest, JoinMoveOnlyFuture) {

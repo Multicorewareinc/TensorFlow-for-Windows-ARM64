@@ -508,6 +508,7 @@ py_test(
     name = "ram_file_system_test",
     srcs = ["ram_file_system_test.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         # copybara:uncomment "//third_party/py/google/protobuf:use_fast_cpp_protos",
         "//tensorflow/python/compat:v2_compat",
@@ -1748,11 +1749,14 @@ bzl_library(
     srcs = [
         "build_config_root.bzl",
         "build_config_root.default.bzl",
-    ] + tf_platform_alias("build_config_root.bzl"),
+    ],
+    # Copybara strips the build_cleaner dep for OSS; keep it so the export is reversible.
+    tags = ["nofixdeps"],
     visibility = [
         "//learning/brain/google/xla/tests:__pkg__",
         "//tensorflow:__subpackages__",
     ],
+    deps = tf_platform_alias("build_config_root_bzl"),
 )
 
 bzl_library(

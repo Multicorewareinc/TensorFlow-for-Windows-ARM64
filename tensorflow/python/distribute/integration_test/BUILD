@@ -33,6 +33,7 @@ distribute_py_strict_test(
         # copybara:uncomment_end
         "//conditions:default": None,
     }),
+    shard_count = 8,
     tags = [
         "no_windows",  # TODO(b/171350360)
         "nomultivm",  # multi_worker_test_base incompatible with multivm base
@@ -78,6 +79,7 @@ py_library(
     name = "mwms_peer_failure_test_lib",
     srcs = ["mwms_peer_failure_test.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//learning/brain/runtime/python:__pkg__"],
     deps = [
         "//tensorflow:tensorflow_py",

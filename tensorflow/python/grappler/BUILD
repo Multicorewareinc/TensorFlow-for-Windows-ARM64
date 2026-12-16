@@ -149,6 +149,7 @@ py_library(
     name = "tf_item",
     srcs = ["item.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//visibility:public"],
     deps = [
         ":_pywrap_tf_item",
@@ -251,6 +252,7 @@ py_library(
     name = "tf_cluster",
     srcs = ["cluster.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//visibility:public"],
     deps = [
         ":_pywrap_tf_cluster",
@@ -293,8 +295,10 @@ tf_python_pybind_extension(
         "//tensorflow/core/framework:allocator",
         "//tensorflow/core/framework:tensor",
         "//tensorflow/core/grappler:utils",
+        "//tensorflow/core/platform:mutex",
         "//tensorflow/core/platform:status",
         "//tensorflow/python/lib/core:pybind11_status",
+        "@com_google_absl//absl/base:no_destructor",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/log:check",
@@ -343,6 +347,7 @@ py_library(
     name = "tf_optimizer",
     srcs = ["tf_optimizer.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//visibility:public"],
     deps = [
         ":_pywrap_tf_optimizer",
@@ -548,6 +553,7 @@ py_library(
     name = "cost_analyzer",
     srcs = ["cost_analyzer.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":_pywrap_cost_analyzer",
         ":tf_cluster",
@@ -559,6 +565,7 @@ py_binary(
     name = "cost_analyzer_tool",
     srcs = ["cost_analyzer_tool.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":cost_analyzer",
         ":tf_optimizer",
@@ -606,6 +613,7 @@ py_library(
         "model_analyzer.py",
     ],
     strict_deps = True,
+    type_checking = False,
     deps = [":_pywrap_model_analyzer"],
 )
 
@@ -715,6 +723,7 @@ py_binary(
     name = "graph_analyzer",
     srcs = ["graph_analyzer.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":_pywrap_graph_analyzer",
         "@absl_py//absl:app",

@@ -15,7 +15,6 @@ limitations under the License.
 
 #include "xla/hlo/transforms/simplifiers/reduce_window_rewriter.h"
 
-#include <cstdint>
 #include <optional>
 #include <string>
 
@@ -116,15 +115,15 @@ ENTRY entry (arg: f32[46592]) -> f32[46592] {
   CheckReduceWindowRewrite(hlo, R"(
 // CHECK: ENTRY %entry (arg: f32[46592]) -> f32[46592] {
 // CHECK-NEXT:  [[arg_0:%[^ ]+]] = f32[46592]{0} parameter(0)
-// CHECK-NEXT:  [[reshape_1:%[^ ]+]] = f32[364,128]{0,1} reshape([[arg_0]])
+// CHECK-NEXT:  [[reshape_1:%[^ ]+]] = f32[364,128]{1,0} reshape([[arg_0]])
 // CHECK-NEXT:  [[constant_2:%[^ ]+]] = f32[] constant(0)
-// CHECK-NEXT:  [[reduce_window_1_3:%[^ ]+]] = f32[364,128]{0,1} reduce-window([[reshape_1]], [[constant_2]]), window={size=1x128 pad=0_0x127_0}, to_apply=[[add_float_4:%[^ ]+]]
-// CHECK-NEXT:  [[slice_5:%[^ ]+]] = f32[364,1]{0,1} slice([[reduce_window_1_3]]), slice={[0:364], [127:128]}
+// CHECK-NEXT:  [[reduce_window_1_3:%[^ ]+]] = f32[364,128]{1,0} reduce-window([[reshape_1]], [[constant_2]]), window={size=1x128 pad=0_0x127_0}, to_apply=[[add_float_4:%[^ ]+]]
+// CHECK-NEXT:  [[slice_5:%[^ ]+]] = f32[364,1]{1,0} slice([[reduce_window_1_3]]), slice={[0:364], [127:128]}
 // CHECK-NEXT:  [[reshape_1_6:%[^ ]+]] = f32[364]{0} reshape([[slice_5]])
 // CHECK-NEXT:  [[reduce_window_2_7:%[^ ]+]] = f32[365]{0} reduce-window([[reshape_1_6]], [[constant_2]]), window={size=364 pad=364_0}, to_apply=[[add_float_4]]
 // CHECK-NEXT:  [[slice_1_8:%[^ ]+]] = f32[364]{0} slice([[reduce_window_2_7]]), slice={[0:364]}
-// CHECK-NEXT:  [[broadcast_9:%[^ ]+]] = f32[364,128]{0,1} broadcast([[slice_1_8]]), dimensions={0}
-// CHECK-NEXT:  [[map_10:%[^ ]+]] = f32[364,128]{0,1} map([[reduce_window_1_3]], [[broadcast_9]]), dimensions={0,1}, to_apply=[[add_float_4]]
+// CHECK-NEXT:  [[broadcast_9:%[^ ]+]] = f32[364,128]{1,0} broadcast([[slice_1_8]]), dimensions={0}
+// CHECK-NEXT:  [[map_10:%[^ ]+]] = f32[364,128]{1,0} map([[reduce_window_1_3]], [[broadcast_9]]), dimensions={0,1}, to_apply=[[add_float_4]]
 // CHECK-NEXT:  ROOT [[reshape_2_11:%[^ ]+]] = f32[46592]{0} reshape([[map_10]])
 // CHECK-NEXT:}
 )");
@@ -156,30 +155,30 @@ ENTRY entry (arg_0: f32[46592], arg_1: f32[46592]) -> (f32[46592], f32[46592]) {
   CheckReduceWindowRewrite(hlo_string, R"(
 // CHECK: ENTRY %entry (arg.0: f32[46592], arg.1: f32[46592]) -> (f32[46592], f32[46592]) {
 // CHECK-NEXT:   [[arg_0_0:%[^ ]+]] = f32[46592]{0} parameter(0)
-// CHECK-NEXT:   [[reshape_1:%[^ ]+]] = f32[364,128]{0,1} reshape([[arg_0_0]])
+// CHECK-NEXT:   [[reshape_1:%[^ ]+]] = f32[364,128]{1,0} reshape([[arg_0_0]])
 // CHECK-NEXT:   [[arg_1_2:%[^ ]+]] = f32[46592]{0} parameter(1)
-// CHECK-NEXT:   [[reshape_1_3:%[^ ]+]] = f32[364,128]{0,1} reshape([[arg_1_2]])
+// CHECK-NEXT:   [[reshape_1_3:%[^ ]+]] = f32[364,128]{1,0} reshape([[arg_1_2]])
 // CHECK-NEXT:   [[init_ninf_4:%[^ ]+]] = f32[] constant(-inf)
 // CHECK-NEXT:   [[init_inf_5:%[^ ]+]] = f32[] constant(inf)
-// CHECK-NEXT:   [[reduce_window_1_6:%[^ ]+]] = (f32[364,128]{0,1}, f32[364,128]{0,1}) reduce-window([[reshape_1]], [[reshape_1_3]], [[init_ninf_4]], [[init_inf_5]]), window={size=1x128 pad=0_0x127_0}, to_apply=[[MaxMin_7:%[^ ]+]]
-// CHECK-NEXT:   [[get_tuple_element_4_8:%[^ ]+]] = f32[364,128]{0,1} get-tuple-element([[reduce_window_1_6]]), index=0
-// CHECK-NEXT:   [[get_tuple_element_5_9:%[^ ]+]] = f32[364,128]{0,1} get-tuple-element([[reduce_window_1_6]]), index=1
-// CHECK-NEXT:   [[get_tuple_element_10:%[^ ]+]] = f32[364,128]{0,1} get-tuple-element([[reduce_window_1_6]]), index=0
-// CHECK-NEXT:   [[slice_11:%[^ ]+]] = f32[364,1]{0,1} slice([[get_tuple_element_10]]), slice={[0:364], [127:128]}
+// CHECK-NEXT:   [[reduce_window_1_6:%[^ ]+]] = (f32[364,128]{1,0}, f32[364,128]{1,0}) reduce-window([[reshape_1]], [[reshape_1_3]], [[init_ninf_4]], [[init_inf_5]]), window={size=1x128 pad=0_0x127_0}, to_apply=[[MaxMin_7:%[^ ]+]]
+// CHECK-NEXT:   [[get_tuple_element_4_8:%[^ ]+]] = f32[364,128]{1,0} get-tuple-element([[reduce_window_1_6]]), index=0
+// CHECK-NEXT:   [[get_tuple_element_5_9:%[^ ]+]] = f32[364,128]{1,0} get-tuple-element([[reduce_window_1_6]]), index=1
+// CHECK-NEXT:   [[get_tuple_element_10:%[^ ]+]] = f32[364,128]{1,0} get-tuple-element([[reduce_window_1_6]]), index=0
+// CHECK-NEXT:   [[slice_11:%[^ ]+]] = f32[364,1]{1,0} slice([[get_tuple_element_10]]), slice={[0:364], [127:128]}
 // CHECK-NEXT:   [[reshape_2_12:%[^ ]+]] = f32[364]{0} reshape([[slice_11]])
-// CHECK-NEXT:   [[get_tuple_element_1_13:%[^ ]+]] = f32[364,128]{0,1} get-tuple-element([[reduce_window_1_6]]), index=1
-// CHECK-NEXT:   [[slice_1_14:%[^ ]+]] = f32[364,1]{0,1} slice([[get_tuple_element_1_13]]), slice={[0:364], [127:128]}
+// CHECK-NEXT:   [[get_tuple_element_1_13:%[^ ]+]] = f32[364,128]{1,0} get-tuple-element([[reduce_window_1_6]]), index=1
+// CHECK-NEXT:   [[slice_1_14:%[^ ]+]] = f32[364,1]{1,0} slice([[get_tuple_element_1_13]]), slice={[0:364], [127:128]}
 // CHECK-NEXT:   [[reshape_3_15:%[^ ]+]] = f32[364]{0} reshape([[slice_1_14]])
 // CHECK-NEXT:   [[reduce_window_2_16:%[^ ]+]] = (f32[365]{0}, f32[365]{0}) reduce-window([[reshape_2_12]], [[reshape_3_15]], [[init_ninf_4]], [[init_inf_5]]), window={size=364 pad=364_0}, to_apply=[[MaxMin_7]]
 // CHECK-NEXT:   [[get_tuple_element_2_17:%[^ ]+]] = f32[365]{0} get-tuple-element([[reduce_window_2_16]]), index=0
 // CHECK-NEXT:   [[slice_2_18:%[^ ]+]] = f32[364]{0} slice([[get_tuple_element_2_17]]), slice={[0:364]}
-// CHECK-NEXT:   [[broadcast_19:%[^ ]+]] = f32[364,128]{0,1} broadcast([[slice_2_18]]), dimensions={0}
+// CHECK-NEXT:   [[broadcast_19:%[^ ]+]] = f32[364,128]{1,0} broadcast([[slice_2_18]]), dimensions={0}
 // CHECK-NEXT:   [[get_tuple_element_3_20:%[^ ]+]] = f32[365]{0} get-tuple-element([[reduce_window_2_16]]), index=1
 // CHECK-NEXT:   [[slice_3_21:%[^ ]+]] = f32[364]{0} slice([[get_tuple_element_3_20]]), slice={[0:364]}
-// CHECK-NEXT:   [[broadcast_1_22:%[^ ]+]] = f32[364,128]{0,1} broadcast([[slice_3_21]]), dimensions={0}
-// CHECK-NEXT:   [[map_23:%[^ ]+]] = f32[364,128]{0,1} map([[get_tuple_element_4_8]], [[get_tuple_element_5_9]], [[broadcast_19]], [[broadcast_1_22]]), dimensions={0,1}, to_apply=[[MaxMin_7]].clone
+// CHECK-NEXT:   [[broadcast_1_22:%[^ ]+]] = f32[364,128]{1,0} broadcast([[slice_3_21]]), dimensions={0}
+// CHECK-NEXT:   [[map_23:%[^ ]+]] = f32[364,128]{1,0} map([[get_tuple_element_4_8]], [[get_tuple_element_5_9]], [[broadcast_19]], [[broadcast_1_22]]), dimensions={0,1}, to_apply=[[MaxMin_7]].clone
 // CHECK-NEXT:   [[reshape_4_24:%[^ ]+]] = f32[46592]{0} reshape([[map_23]])
-// CHECK-NEXT:   [[map_1_25:%[^ ]+]] = f32[364,128]{0,1} map([[get_tuple_element_4_8]], [[get_tuple_element_5_9]], [[broadcast_19]], [[broadcast_1_22]]), dimensions={0,1}, to_apply=[[MaxMin_7]].clone.1
+// CHECK-NEXT:   [[map_1_25:%[^ ]+]] = f32[364,128]{1,0} map([[get_tuple_element_4_8]], [[get_tuple_element_5_9]], [[broadcast_19]], [[broadcast_1_22]]), dimensions={0,1}, to_apply=[[MaxMin_7]].clone.1
 // CHECK-NEXT:   [[reshape_5_26:%[^ ]+]] = f32[46592]{0} reshape([[map_1_25]])
 // CHECK-NEXT:   ROOT [[tuple_27:%[^ ]+]] = (f32[46592]{0}, f32[46592]{0}) tuple([[reshape_4_24]], [[reshape_5_26]])
 // CHECK-NEXT: }
@@ -213,15 +212,15 @@ ENTRY entry (arg: f32[46592]) -> f32[46592] {
 // CHECK-NEXT: }
 // CHECK: ENTRY %entry (arg: f32[46592]) -> f32[46592] {
 // CHECK-NEXT:   %arg = f32[46592]{0} parameter(0)
-// CHECK-NEXT:   %reshape = f32[364,128]{0,1} reshape(%arg)
+// CHECK-NEXT:   %reshape = f32[364,128]{1,0} reshape(%arg)
 // CHECK-NEXT:   %constant = f32[] constant(0)
-// CHECK-NEXT:   %reduce-window = f32[364,128]{0,1} reduce-window(%reshape, %constant), window={size=1x128 pad=0_0x127_0}, to_apply=%add_float_rw_wrapper
-// CHECK-NEXT:   %slice = f32[364,1]{0,1} slice(%reduce-window), slice={[0:364], [127:128]}
+// CHECK-NEXT:   %reduce-window = f32[364,128]{1,0} reduce-window(%reshape, %constant), window={size=1x128 pad=0_0x127_0}, to_apply=%add_float_rw_wrapper
+// CHECK-NEXT:   %slice = f32[364,1]{1,0} slice(%reduce-window), slice={[0:364], [127:128]}
 // CHECK-NEXT:   %reshape.1 = f32[364]{0} reshape(%slice)
 // CHECK-NEXT:   %reduce-window.1 = f32[365]{0} reduce-window(%reshape.1, %constant), window={size=364 pad=364_0}, to_apply=%add_float_rw_wrapper
 // CHECK-NEXT:   %slice.1 = f32[364]{0} slice(%reduce-window.1), slice={[0:364]}
-// CHECK-NEXT:   %broadcast = f32[364,128]{0,1} broadcast(%slice.1), dimensions={0}
-// CHECK-NEXT:   %map = f32[364,128]{0,1} map(%reduce-window, %broadcast), dimensions={0,1}, to_apply=%add_float_rw_wrapper
+// CHECK-NEXT:   %broadcast = f32[364,128]{1,0} broadcast(%slice.1), dimensions={0}
+// CHECK-NEXT:   %map = f32[364,128]{1,0} map(%reduce-window, %broadcast), dimensions={0,1}, to_apply=%add_float_rw_wrapper
 // CHECK-NEXT:   %reshape.2 = f32[46592]{0} reshape(%map)
 // CHECK-NEXT:   %tuple.1 = (f32[46592]{0}, f32[]) tuple(%reshape.2, %constant)
 // CHECK-NEXT:   ROOT %result = f32[46592]{0} get-tuple-element(%tuple.1), index=0
@@ -258,15 +257,15 @@ ENTRY entry (arg: f32[46592, 128]) -> f32[46592, 128] {
 // CHECK: ENTRY %entry (arg: f32[46592,128]) -> f32[46592,128] {
 // CHECK-NEXT:   [[arg:%[^ ]+]] = f32[46592,128]{1,0} parameter(0)
 // CHECK-NEXT:   [[transpose:%[^ ]+]] = f32[128,46592]{0,1} transpose([[arg]]), dimensions={1,0}
-// CHECK-NEXT:   [[reshape:%[^ ]+]] = f32[128,364,128]{0,1,2} reshape([[transpose]])
+// CHECK-NEXT:   [[reshape:%[^ ]+]] = f32[128,364,128]{0,2,1} reshape([[transpose]])
 // CHECK-NEXT:   [[constant:%[^ ]+]] = f32[] constant(0)
-// CHECK-NEXT:   [[reduce_window:%[^ ]+]] = f32[128,364,128]{0,1,2} reduce-window([[reshape]], [[constant]]), window={size=1x1x128 pad=0_0x0_0x127_0}, to_apply=%add_float_scalarized_rw_wrapper
-// CHECK-NEXT:   [[slice:%[^ ]+]] = f32[128,364,1]{0,1,2} slice([[reduce_window]]), slice={[0:128], [0:364], [127:128]}
+// CHECK-NEXT:   [[reduce_window:%[^ ]+]] = f32[128,364,128]{0,2,1} reduce-window([[reshape]], [[constant]]), window={size=1x1x128 pad=0_0x0_0x127_0}, to_apply=%add_float_scalarized_rw_wrapper
+// CHECK-NEXT:   [[slice:%[^ ]+]] = f32[128,364,1]{0,2,1} slice([[reduce_window]]), slice={[0:128], [0:364], [127:128]}
 // CHECK-NEXT:   [[reshape_1:%[^ ]+]] = f32[128,364]{0,1} reshape([[slice]])
 // CHECK-NEXT:   [[reduce_window_1:%[^ ]+]] = f32[128,365]{0,1} reduce-window([[reshape_1]], [[constant]]), window={size=1x364 pad=0_0x364_0}, to_apply=%add_float_scalarized_rw_wrapper
 // CHECK-NEXT:   [[slice_1:%[^ ]+]] = f32[128,364]{0,1} slice([[reduce_window_1]]), slice={[0:128], [0:364]}
-// CHECK-NEXT:   [[broadcast:%[^ ]+]] = f32[128,364,128]{0,1,2} broadcast([[slice_1]]), dimensions={0,1}
-// CHECK-NEXT:   [[map:%[^ ]+]] = f32[128,364,128]{0,1,2} map([[reduce_window]], [[broadcast]]), dimensions={0,1,2}, to_apply=%add_float_scalarized_rw_wrapper
+// CHECK-NEXT:   [[broadcast:%[^ ]+]] = f32[128,364,128]{0,2,1} broadcast([[slice_1]]), dimensions={0,1}
+// CHECK-NEXT:   [[map:%[^ ]+]] = f32[128,364,128]{0,2,1} map([[reduce_window]], [[broadcast]]), dimensions={0,1,2}, to_apply=%add_float_scalarized_rw_wrapper
 // CHECK-NEXT:   [[reshape_2:%[^ ]+]] = f32[128,46592]{0,1} reshape([[map]])
 // CHECK-NEXT:   [[transpose_1:%[^ ]+]] = f32[46592,128]{1,0} transpose([[reshape_2]]), dimensions={1,0}
 // CHECK-NEXT:   [[init:%[^ ]+]] = f32[128]{0} broadcast([[constant]]), dimensions={}
@@ -494,9 +493,9 @@ ENTRY entry (arg: f32[256], init: f32[]) -> f32[256] {
   )");
 }
 
-TEST_F(ReduceWindowRewriterTest, OptimizeShortScanWithNonConstantInit) {
-  // Below base_length the single reduce-window form folds the seed exactly
-  // once per output, which is correct for any scalar init.
+TEST_F(ReduceWindowRewriterTest, NoOptimizeShortScanWithNonConstantInit) {
+  // Even a single reduce-window pads with the init value, so non-identity
+  // inits cannot be lowered safely for non-idempotent combiners.
   const char* hlo = R"(
 HloModule scan
 
@@ -511,6 +510,49 @@ ENTRY entry (arg: f32[64], init: f32[]) -> f32[64] {
   arg = f32[64]{0} parameter(0)
   init = f32[] parameter(1)
   scan = (f32[64]{0}, f32[]) scan(f32[64]{0} %arg, f32[] %init), dimensions={0}, num_carries=1, to_apply=%add_float, is_associative=true
+  ROOT result = f32[64]{0} get-tuple-element(scan), index=0
+})";
+
+  CheckScanRewrite(hlo, std::nullopt);
+}
+
+TEST_F(ReduceWindowRewriterTest, NoOptimizeShortScanWithNonIdentityInit) {
+  const char* hlo = R"(
+HloModule scan
+
+add_float {
+  lhs = f32[] parameter(0)
+  rhs = f32[] parameter(1)
+  add = f32[] add(lhs, rhs)
+  ROOT tuple = (f32[], f32[]) tuple(add, add)
+}
+
+ENTRY entry (arg: f32[64]) -> f32[64] {
+  arg = f32[64]{0} parameter(0)
+  init = f32[] constant(7)
+  scan = (f32[64]{0}, f32[]) scan(f32[64]{0} %arg, f32[] %init), dimensions={0}, num_carries=1, to_apply=%add_float, is_associative=true
+  ROOT result = f32[64]{0} get-tuple-element(scan), index=0
+})";
+
+  CheckScanRewrite(hlo, std::nullopt);
+}
+
+TEST_F(ReduceWindowRewriterTest, OptimizeShortMinScanWithArbitraryInit) {
+  // Min is idempotent in the init and parameter order does not matter.
+  const char* hlo = R"(
+HloModule scan
+
+min_float {
+  lhs = f32[] parameter(0)
+  rhs = f32[] parameter(1)
+  min = f32[] minimum(rhs, lhs)
+  ROOT tuple = (f32[], f32[]) tuple(min, min)
+}
+
+ENTRY entry (arg: f32[64], init: f32[]) -> f32[64] {
+  arg = f32[64]{0} parameter(0)
+  init = f32[] parameter(1)
+  scan = (f32[64]{0}, f32[]) scan(f32[64]{0} %arg, f32[] %init), dimensions={0}, num_carries=1, to_apply=%min_float, is_associative=true
   ROOT result = f32[64]{0} get-tuple-element(scan), index=0
 })";
 
@@ -729,6 +771,116 @@ entry {
                    R"(
 // CHECK-NOT: scan(
 )");
+}
+
+TEST_F(ReduceWindowRewriterTest, MultipleVariadicCumSumsAreSupported) {
+  CheckReduceWindowRewrite(R"hlo(
+add_pair {
+  l0 = s32[] parameter(0)
+  l1 = s32[] parameter(1)
+  r0 = s32[] parameter(2)
+  r1 = s32[] parameter(3)
+  sum0 = s32[] add(l0, r0)
+  sum1 = s32[] add(l1, r1)
+  ROOT t = (s32[], s32[]) tuple(sum0, sum1)
+}
+
+cumsum_a {
+  p = s32[256] parameter(0)
+  z = s32[] constant(0)
+  ROOT rw = (s32[256], s32[256]) reduce-window(p, p, z, z),
+      window={size=256 pad=255_0}, to_apply=add_pair
+}
+
+cumsum_b {
+  p = s32[256] parameter(0)
+  z = s32[] constant(0)
+  ROOT rw = (s32[256], s32[256]) reduce-window(p, p, z, z),
+      window={size=256 pad=255_0}, to_apply=add_pair
+}
+
+ENTRY entry {
+  p = s32[256] parameter(0)
+  a = (s32[256], s32[256]) call(p), to_apply=cumsum_a
+  b = (s32[256], s32[256]) call(p), to_apply=cumsum_b
+  ROOT r = ((s32[256], s32[256]), (s32[256], s32[256])) tuple(a, b)
+})hlo",
+                           R"(
+// CHECK-LABEL: %cumsum_a
+// CHECK: window={size=1x128 pad=0_0x127_0}
+// CHECK-LABEL: %cumsum_b
+// CHECK: window={size=1x128 pad=0_0x127_0}
+)");
+}
+
+TEST_F(ReduceWindowRewriterTest, NoOptimizeScanWithCompoundAddBody) {
+  // (a + b) + 1 is associative with identity -1, not 0; the root add does not
+  // directly combine the two parameters.
+  CheckScanRewrite(R"hlo(
+HloModule shifted_add
+
+shifted_add {
+  inp = s32[] parameter(0)
+  car = s32[] parameter(1)
+  one = s32[] constant(1)
+  sum0 = s32[] add(car, inp)
+  sum1 = s32[] add(sum0, one)
+  ROOT out = (s32[], s32[]) tuple(sum1, sum1)
+}
+
+ENTRY entry {
+  p0 = s32[256]{0} parameter(0)
+  z = s32[] constant(0)
+  s = (s32[256]{0}, s32[]) scan(p0, z), dimensions={0}, num_carries=1,
+      to_apply=shifted_add, is_associative=true
+  ROOT r = s32[256]{0} get-tuple-element(s), index=0
+})hlo",
+                   std::nullopt);
+}
+
+TEST_F(ReduceWindowRewriterTest, NoOptimizeScanWithCompoundMinBody) {
+  // min(a + b, 100) ends in minimum, but is not idempotent in arbitrary inits.
+  CheckScanRewrite(R"hlo(
+HloModule clamped_add
+
+clamped_add {
+  inp = s32[] parameter(0)
+  car = s32[] parameter(1)
+  cap = s32[] constant(100)
+  sum = s32[] add(car, inp)
+  clamped = s32[] minimum(sum, cap)
+  ROOT out = (s32[], s32[]) tuple(clamped, clamped)
+}
+
+ENTRY entry {
+  p0 = s32[256]{0} parameter(0)
+  init = s32[] constant(5)
+  s = (s32[256]{0}, s32[]) scan(p0, init), dimensions={0}, num_carries=1,
+      to_apply=clamped_add, is_associative=true
+  ROOT r = s32[256]{0} get-tuple-element(s), index=0
+})hlo",
+                   std::nullopt);
+}
+
+TEST_F(ReduceWindowRewriterTest, NoOptimizeScanWithDuplicateParamCombiner) {
+  CheckScanRewrite(R"hlo(
+HloModule dup_param
+
+dup_add {
+  inp = s32[] parameter(0)
+  car = s32[] parameter(1)
+  doubled = s32[] add(inp, inp)
+  ROOT out = (s32[], s32[]) tuple(doubled, doubled)
+}
+
+ENTRY entry {
+  p0 = s32[256]{0} parameter(0)
+  z = s32[] constant(0)
+  s = (s32[256]{0}, s32[]) scan(p0, z), dimensions={0}, num_carries=1,
+      to_apply=dup_add, is_associative=true
+  ROOT r = s32[256]{0} get-tuple-element(s), index=0
+})hlo",
+                   std::nullopt);
 }
 
 }  // namespace

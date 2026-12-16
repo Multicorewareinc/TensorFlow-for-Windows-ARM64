@@ -141,24 +141,24 @@ func.func @unknown_sharding(%arg0: tensor<8x8xf32> {mhlo.sharding = "{devices=[4
 // -----
 
 // CHECK-LABEL: sdy.mesh @mesh = <[]>
-// CHECK-LABEL: sdy.mesh @maximal_mesh_0 = <[], device_ids=[0]>
+// CHECK-LABEL: sdy.mesh @single_device_0 = <[], device_ids=[0]>
 
-// CHECK-LABEL: func @one_maximal_mesh(
-// CHECK-SAME:      %arg0: tensor<8x8xf32> {sdy.sharding = #sdy.sharding<@maximal_mesh_0, []>}
-func.func @one_maximal_mesh(%arg0: tensor<8x8xf32> {mhlo.sharding = "{maximal device=0}"},
-                            %arg1: tensor<8x8xf32>) -> tensor<8x8xf32> {
+// CHECK-LABEL: func @one_single_device_mesh(
+// CHECK-SAME:      %arg0: tensor<8x8xf32> {sdy.sharding = #sdy.sharding<@single_device_0, []>}
+func.func @one_single_device_mesh(%arg0: tensor<8x8xf32> {mhlo.sharding = "{maximal device=0}"},
+                                  %arg1: tensor<8x8xf32>) -> tensor<8x8xf32> {
   %0 = stablehlo.add %arg0, %arg1 : tensor<8x8xf32>
   return %0 : tensor<8x8xf32>
 }
 
 // -----
 
-// CHECK-LABEL: sdy.mesh @maximal_mesh_0 = <[], device_ids=[0]>
-// CHECK-LABEL: sdy.mesh @maximal_mesh_4 = <[], device_ids=[4]>
+// CHECK-LABEL: sdy.mesh @single_device_0 = <[], device_ids=[0]>
+// CHECK-LABEL: sdy.mesh @single_device_4 = <[], device_ids=[4]>
 
 // CHECK-LABEL: func @two_maximal_shardings_should_be_sorted(
-// CHECK-SAME:      %arg0: tensor<8x8xf32> {sdy.sharding = #sdy.sharding<@maximal_mesh_4, []>},
-// CHECK-SAME:      %arg1: tensor<8x8xf32> {sdy.sharding = #sdy.sharding<@maximal_mesh_0, []>})
+// CHECK-SAME:      %arg0: tensor<8x8xf32> {sdy.sharding = #sdy.sharding<@single_device_4, []>},
+// CHECK-SAME:      %arg1: tensor<8x8xf32> {sdy.sharding = #sdy.sharding<@single_device_0, []>})
 func.func @two_maximal_shardings_should_be_sorted(%arg0: tensor<8x8xf32> {mhlo.sharding = "{maximal device=4}"},
                             %arg1: tensor<8x8xf32> {mhlo.sharding = "{maximal device=0}"}) -> tensor<8x8xf32> {
   %0 = stablehlo.add %arg0, %arg1 : tensor<8x8xf32>
@@ -166,11 +166,11 @@ func.func @two_maximal_shardings_should_be_sorted(%arg0: tensor<8x8xf32> {mhlo.s
 }
 
 // -----
-// CHECK-COUNT-1: sdy.mesh @maximal_mesh_0 = <[], device_ids=[0]>
+// CHECK-COUNT-1: sdy.mesh @single_device_0 = <[], device_ids=[0]>
 
 // CHECK-LABEL: func @duplicate_maximal_sharding_should_be_deduped(
-// CHECK-SAME:      %arg0: tensor<8x8xf32> {sdy.sharding = #sdy.sharding<@maximal_mesh_0, []>},
-// CHECK-SAME:      %arg1: tensor<8x8xf32> {sdy.sharding = #sdy.sharding<@maximal_mesh_0, []>})
+// CHECK-SAME:      %arg0: tensor<8x8xf32> {sdy.sharding = #sdy.sharding<@single_device_0, []>},
+// CHECK-SAME:      %arg1: tensor<8x8xf32> {sdy.sharding = #sdy.sharding<@single_device_0, []>})
 func.func @duplicate_maximal_sharding_should_be_deduped(%arg0: tensor<8x8xf32> {mhlo.sharding = "{maximal device=0}"},
                             %arg1: tensor<8x8xf32> {mhlo.sharding = "{maximal device=0}"}) -> tensor<8x8xf32> {
   %0 = stablehlo.add %arg0, %arg1 : tensor<8x8xf32>
@@ -180,11 +180,11 @@ func.func @duplicate_maximal_sharding_should_be_deduped(%arg0: tensor<8x8xf32> {
 // -----
 
 // CHECK-LABEL: sdy.mesh @mesh = <["_axis_0"=8, "_axis_1"=4]>
-// CHECK-LABEL: sdy.mesh @maximal_mesh_0 = <[], device_ids=[0]>
+// CHECK-LABEL: sdy.mesh @single_device_0 = <[], device_ids=[0]>
 
 // CHECK-LABEL: func @two_meshes(
 // CHECK-SAME:      %arg0: tensor<8x8xf32> {sdy.sharding = #sdy.sharding<@mesh, [{"_axis_1"}, {}]>},
-// CHECK-SAME:      %arg1: tensor<8x8xf32> {sdy.sharding = #sdy.sharding<@maximal_mesh_0, []>}, %arg2: tensor<8x16xf32>)
+// CHECK-SAME:      %arg1: tensor<8x8xf32> {sdy.sharding = #sdy.sharding<@single_device_0, []>}, %arg2: tensor<8x16xf32>)
 func.func @two_meshes(%arg0: tensor<8x8xf32> {mhlo.sharding = "{devices=[4,1,8]<=[8,4]T(1,0) last_tile_dim_replicate}"},
                             %arg1: tensor<8x8xf32> {mhlo.sharding = "{maximal device=0}"},
                             %arg2: tensor<8x16xf32>) -> tensor<8x16xf32> {
@@ -195,7 +195,7 @@ func.func @two_meshes(%arg0: tensor<8x8xf32> {mhlo.sharding = "{devices=[4,1,8]<
 
 // -----
 // CHECK-LABEL: sdy.mesh @mesh = <["_axis_0"=8, "_axis_1"=4]>
-// CHECK-LABEL: sdy.mesh @maximal_mesh_0 = <[], device_ids=[0]>
+// CHECK-LABEL: sdy.mesh @single_device_0 = <[], device_ids=[0]>
 
 // CHECK-LABEL: func @maximal_sharding_on_op(
 // CHECK-SAME:      %arg0: tensor<8x8xf32> {sdy.sharding = #sdy.sharding<@mesh, [{"_axis_1"}, {}]>},
@@ -204,9 +204,9 @@ func.func @two_meshes(%arg0: tensor<8x8xf32> {mhlo.sharding = "{devices=[4,1,8]<
 func.func @maximal_sharding_on_op(%arg0: tensor<8x8xf32> {mhlo.sharding = "{devices=[4,1,8]<=[8,4]T(1,0) last_tile_dim_replicate}"},
                             %arg1: tensor<8x8xf32>) -> tensor<8x8xf32> {
 // CHECK-NEXT: %[[ADD:.*]] = stablehlo.add %arg0, %arg1
-// CHECK-SAME{LITERAL}: {sdy.sharding = #sdy.sharding_per_value<[<@maximal_mesh_4, []>]>}
+// CHECK-SAME{LITERAL}: {sdy.sharding = #sdy.sharding_per_value<[<@single_device_4, []>]>}
 // CHECK-NEXT: %[[MULTIPLY:.*]] = stablehlo.multiply %[[ADD]], %[[ADD]]
-// CHECK-SAME{LITERAL}: {sdy.sharding = #sdy.sharding_per_value<[<@maximal_mesh_0, []>]>}
+// CHECK-SAME{LITERAL}: {sdy.sharding = #sdy.sharding_per_value<[<@single_device_0, []>]>}
   %0 = stablehlo.add %arg0, %arg1 {mhlo.sharding = "{maximal device=4}"} : tensor<8x8xf32>
   %1 = stablehlo.multiply %0, %0 {mhlo.sharding = "{maximal device=0}"} : tensor<8x8xf32>
   return %1 : tensor<8x8xf32>
@@ -227,4 +227,48 @@ func.func @import_sharding_with_token_types(%arg0: !stablehlo.token {mhlo.shardi
   %0:2 = stablehlo.custom_call @foo(%arg0, %arg1) : (!stablehlo.token, tensor<8x8xf32>) -> (tensor<f32>, !stablehlo.token)
   %1 = stablehlo.custom_call @Sharding(%0#1) {mhlo.sharding = "{replicated}"} : (!stablehlo.token) -> !stablehlo.token
   func.return %0#0, %1 : tensor<f32>, !stablehlo.token
+}
+
+// -----
+
+// CHECK: sdy.mesh @mesh = <["x"=2]>
+// CHECK-NEXT: sdy.mesh @mesh_0 = <["x"=2], device_ids=[1, 0]>
+// CHECK-NEXT: sdy.mesh @mesh_1 = <["a"=4]>
+// CHECK-NEXT: sdy.mesh @single_device_3 = <[], device_ids=[3]>
+
+// CHECK-LABEL: func @mixed_named_sharding_meshes_deterministic(
+// CHECK-SAME:      %arg0: tensor<8x8xf32> {sdy.sharding = #sdy.sharding<@mesh, [{"x"}, {}]>},
+// CHECK-SAME:      %arg1: tensor<8x8xf32> {sdy.sharding = #sdy.sharding<@mesh, [{}, {}]>})
+// CHECK-SAME:  -> (tensor<8x8xf32> {sdy.sharding = #sdy.sharding<@mesh, [{"x"}, {}]>}) {
+func.func @mixed_named_sharding_meshes_deterministic(
+    %arg0: tensor<8x8xf32> {mhlo.sharding = "{mesh['x'=2], [{'x'}, {}]}"},
+    %arg1: tensor<8x8xf32> {mhlo.sharding = "{mesh[], replicated}"})
+    -> (tensor<8x8xf32> {mhlo.sharding = "{mesh['x'=2], [{'x'}, {}]}"}) {
+  // CHECK-NEXT: %[[SC:.*]] = stablehlo.custom_call @Sharding(%arg0)
+  // CHECK-SAME{LITERAL}: {sdy.sharding = #sdy.sharding_per_value<[<@mesh_0, [{}, {"x"}]>]>}
+  // CHECK-NEXT: %[[ADD:.*]] = stablehlo.add %[[SC]], %arg1
+  // CHECK-SAME{LITERAL}: {sdy.sharding = #sdy.sharding_per_value<[<@mesh_1, [{"a"}, {}]>]>}
+  // CHECK-NEXT: %[[SD:.*]] = stablehlo.negate %[[ADD]]
+  // CHECK-SAME{LITERAL}: {sdy.sharding = #sdy.sharding_per_value<[<@single_device_3, []>]>}
+  %0 = stablehlo.custom_call @Sharding(%arg0) {mhlo.sharding = "{mesh['x'=2], device_ids=(1,0), [{}, {'x'}]}"} : (tensor<8x8xf32>) -> tensor<8x8xf32>
+  %1 = stablehlo.add %0, %arg1 {mhlo.sharding = "{mesh['a'=4], [{'a'}, {}]}"} : (tensor<8x8xf32>, tensor<8x8xf32>) -> tensor<8x8xf32>
+  %2 = stablehlo.negate %1 {mhlo.sharding = "{single_device[device_id=3]}"} : tensor<8x8xf32>
+  return %2 : tensor<8x8xf32>
+}
+
+// -----
+
+// CHECK: sdy.mesh @mesh = <["x"=2]>
+// CHECK-NEXT: sdy.mesh @mesh_0 = <["a"=2]>
+
+// CHECK-LABEL: func @named_sharding_different_axis_names_same_devices(
+// CHECK-SAME:      %arg0: tensor<8x8xf32> {sdy.sharding = #sdy.sharding<@mesh, [{"x"}, {}]>})
+// CHECK-SAME:  -> (tensor<8x8xf32> {sdy.sharding = #sdy.sharding<@mesh_0, [{"a"}, {}]>}) {
+func.func @named_sharding_different_axis_names_same_devices(
+    %arg0: tensor<8x8xf32> {mhlo.sharding = "{mesh['x'=2], [{'x'}, {}]}"})
+    -> (tensor<8x8xf32> {mhlo.sharding = "{mesh['a'=2], [{'a'}, {}]}"}) {
+  // CHECK-NEXT: %[[ADD:.*]] = stablehlo.add %arg0, %arg0
+  // CHECK-SAME{LITERAL}: {sdy.sharding = #sdy.sharding_per_value<[<@mesh_0, [{"a"}, {}]>]>}
+  %0 = stablehlo.add %arg0, %arg0 {mhlo.sharding = "{mesh['a'=2], [{'a'}, {}]}"} : (tensor<8x8xf32>, tensor<8x8xf32>) -> tensor<8x8xf32>
+  return %0 : tensor<8x8xf32>
 }

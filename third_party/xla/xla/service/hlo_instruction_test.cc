@@ -52,6 +52,7 @@ limitations under the License.
 #include "xla/service/pattern_matcher.h"
 #include "xla/shape.h"
 #include "xla/shape_util.h"
+#include "xla/shuffle.h"
 #include "xla/tsl/util/proto/proto_matchers.h"
 #include "xla/util.h"
 #include "xla/window_util.h"
@@ -594,7 +595,7 @@ TEST_F(HloInstructionTest, ReplaceAllUsesInMultipleOps) {
 // Simple visitor that collects and post-processes each node in the graph.
 class NodeCollectorAndPostProcessor : public DfsHloVisitorWithDefault {
  public:
-  NodeCollectorAndPostProcessor() {}
+  NodeCollectorAndPostProcessor() = default;
 
   absl::Status Postprocess(HloInstruction* hlo) override {
     post_processed_nodes_.push_back(hlo);
@@ -1216,6 +1217,20 @@ TEST_F(HloInstructionTest, IdenticalInstructions) {
       Identical(*HloInstruction::CreateUnary(shape, HloOpcode::kCopy, op1),
                 *HloInstruction::CreateUnary(shape, HloOpcode::kNegate, op1)));
 
+  // Shuffle.
+  EXPECT_TRUE(Identical(*HloInstruction::CreateShuffle(shape, op1, {0, 1},
+                                                       shuffle::Rotate({2, 3})),
+                        *HloInstruction::CreateShuffle(
+                            shape, op1, {0, 1}, shuffle::Rotate({2, 3}))));
+  EXPECT_FALSE(Identical(*HloInstruction::CreateShuffle(
+                             shape, op1, {0, 1}, shuffle::Rotate({2, 3})),
+                         *HloInstruction::CreateShuffle(
+                             shape, op1, {0, 1}, shuffle::Rotate({3, 2}))));
+  EXPECT_FALSE(Identical(*HloInstruction::CreateShuffle(
+                             shape, op1, {0, 1}, shuffle::Rotate({2, 3})),
+                         *HloInstruction::CreateShuffle(
+                             shape, op1, {1, 0}, shuffle::Rotate({2, 3}))));
+
   // Tuples.
   EXPECT_TRUE(Identical(*HloInstruction::CreateTuple({op1, op2}),
                         *HloInstruction::CreateTuple({op1, op2})));
@@ -1243,6 +1258,24 @@ TEST_F(HloInstructionTest, IdenticalInstructions) {
   EXPECT_FALSE(Identical(
       *HloInstruction::CreateBinary(shape, HloOpcode::kAdd, op1, op2),
       *HloInstruction::CreateBinary(shape, HloOpcode::kDivide, op1, op2)));
+
+  // AfterAll and AddDependency.
+  auto token1 = HloInstruction::CreateToken();
+  auto token2 = HloInstruction::CreateToken();
+  EXPECT_TRUE(Identical(*token1, *token2));
+  EXPECT_TRUE(Identical(*HloInstruction::CreateAfterAll({token1.get()}),
+                        *HloInstruction::CreateAfterAll({token1.get()})));
+  EXPECT_FALSE(Identical(*HloInstruction::CreateAfterAll({token1.get()}),
+                         *HloInstruction::CreateAfterAll({token2.get()})));
+  EXPECT_TRUE(
+      Identical(*HloInstruction::CreateAddDependency(op1, token1.get()),
+                *HloInstruction::CreateAddDependency(op1, token1.get())));
+  EXPECT_FALSE(
+      Identical(*HloInstruction::CreateAddDependency(op1, token1.get()),
+                *HloInstruction::CreateAddDependency(op2, token1.get())));
+  EXPECT_FALSE(
+      Identical(*HloInstruction::CreateAddDependency(op1, token1.get()),
+                *HloInstruction::CreateAddDependency(op1, token2.get())));
 }
 
 TEST_F(HloInstructionTest, IdenticalCallInstructions) {
@@ -2088,9 +2121,7 @@ TEST_F(HloInstructionTest, StringifyAsyncOps_PreserveWrappedAttributes) {
   HloInstruction* custom_call = async_builder.AddInstruction(
       HloInstruction::CreateCustomCall(s2, {param},
                                        /*custom_call_target=*/"foo"));
-  FrontendAttributes attrs;
-  attrs.mutable_map()->insert({"key1", "value1"});
-  custom_call->set_frontend_attributes(attrs);
+  custom_call->set_frontend_attribute("key1", "value1");
   std::unique_ptr<HloComputation> async_computation = async_builder.Build();
 
   HloComputation::Builder entry_builder("Entry");
@@ -2129,9 +2160,7 @@ TEST_F(HloInstructionTest, StringifyAsyncOps_DeduplicateAttributes) {
   HloInstruction* custom_call = async_builder.AddInstruction(
       HloInstruction::CreateCustomCall(s2, {param},
                                        /*custom_call_target=*/"foo"));
-  FrontendAttributes attrs1;
-  attrs1.mutable_map()->insert({"key1", "value1"});
-  custom_call->set_frontend_attributes(attrs1);
+  custom_call->set_frontend_attribute("key1", "value1");
   std::unique_ptr<HloComputation> async_computation = async_builder.Build();
 
   HloComputation::Builder entry_builder("Entry");
@@ -3191,6 +3220,112 @@ TEST_F(HloInstructionTest,
                                   m::Add(m::Parameter(0), m::Parameter(1)))));
 }
 
+// Tests that MergeFusionInstructionIntoMultiOutput relays control dependencies
+// from both instruction_to_merge and its GTE users to the destination fusion
+// before removal.
+//
+// Before merge:
+//
+//        +---------+                 +----------+
+//        | pred_op |                 | gte_pred |
+//        +----+----+                 +----+-----+
+//             | (control)                 | (control)
+//             v                           v
+//       +-----+----+       (data)    +----+---+          +----------+
+//       | sibling1 |---------------->|  gte0  |          | sibling2 |
+//       +-----+----+                 +----+---+          +----+-----+
+//             | (control)                 | (control)         | (data)
+//             v                           v                   v
+//        +----+----+                 +----+-----+          +--+--+
+//        | succ_op |                 | gte_succ |          | res |
+//        +---------+                 +----------+          +-----+
+//
+// After sibling2->MergeFusionInstructionIntoMultiOutput(sibling1):
+//
+//        +---------+                 +----------+
+//        | pred_op |                 | gte_pred |
+//        +----+----+                 +----+-----+
+//             |                           |
+//             \-------+           +-------/
+//            (control)|           |(control)
+//                     v           v
+//              +------+-----------+------+
+//              |    sibling2+sibling1    | (merged MOF)
+//              +------+-----------+------+
+//                     |     |     \ (data)
+//            (control)|     |      \
+//            +--------/     |       v
+//            |      (control|     +---+---+
+//            v              v     |  res  |
+//       +----+----+   +-----+----+|       |
+//       | succ_op |   | gte_succ |+-------+
+//       +---------+   +----------+
+//
+//   sibling1 and gte0 are removed; their control predecessors (pred_op,
+//   gte_pred) and successors (succ_op, gte_succ) are rewired to sibling2.
+TEST_F(HloInstructionTest, MergeFusionWithControlDependencies) {
+  const std::string& hlo_string = R"(
+    HloModule mof
+    mof_sibling1 {
+      p0 = f32[10]{0} parameter(0)
+      p1 = f32[10]{0} parameter(1)
+      mul = f32[10]{0} multiply(p0, p1)
+      ROOT res = (f32[10]{0}, f32[10]{0}) tuple(mul, p1)
+    }
+
+    mof_sibling2 {
+      p0 = f32[10]{0} parameter(0)
+      p1 = f32[10]{0} parameter(1)
+      add = f32[10]{0} add(p0, p1)
+      ROOT res = (f32[10]{0}, f32[10]{0}) tuple(p1, add)
+    }
+
+    ENTRY main {
+      p0 = f32[10]{0} parameter(0)
+      p1 = f32[10]{0} parameter(1)
+      pred_op = f32[10]{0} negate(p0)
+      gte_pred = f32[10]{0} abs(p0)
+      sibling1 = (f32[10]{0}, f32[10]{0}) fusion(p0, p1), kind=kLoop, calls=mof_sibling1, control-predecessors={pred_op}
+      gte0 = f32[10]{0} get-tuple-element(sibling1), index=0, control-predecessors={gte_pred}
+      gte1 = f32[10]{0} get-tuple-element(sibling1), index=1
+      sibling2 = (f32[10]{0}, f32[10]{0}) fusion(p0, p1), kind=kLoop, calls=mof_sibling2
+      gte2 = f32[10]{0} get-tuple-element(sibling2), index=0
+      gte3 = f32[10]{0} get-tuple-element(sibling2), index=1
+      succ_op = f32[10]{0} floor(p0), control-predecessors={sibling1}
+      gte_succ = f32[10]{0} ceil(p0), control-predecessors={gte0}
+      ROOT res = (f32[10]{0}, f32[10]{0}, f32[10]{0}, f32[10]{0}, f32[10]{0}, f32[10]{0}, f32[10]{0}, f32[10]{0}) tuple(gte0, gte1, gte2, gte3, pred_op, succ_op, gte_pred, gte_succ)
+    }
+  )";
+
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(hlo_string));
+  HloInstruction* pred_op = FindInstruction(module.get(), "pred_op");
+  HloInstruction* gte_pred = FindInstruction(module.get(), "gte_pred");
+  HloInstruction* sibling1 = FindInstruction(module.get(), "sibling1");
+  HloInstruction* gte0 = FindInstruction(module.get(), "gte0");
+  HloInstruction* sibling2 = FindInstruction(module.get(), "sibling2");
+  HloInstruction* succ_op = FindInstruction(module.get(), "succ_op");
+  HloInstruction* gte_succ = FindInstruction(module.get(), "gte_succ");
+
+  EXPECT_THAT(sibling1->control_predecessors(), ElementsAre(pred_op));
+  EXPECT_THAT(succ_op->control_predecessors(), ElementsAre(sibling1));
+  EXPECT_THAT(gte0->control_predecessors(), ElementsAre(gte_pred));
+  EXPECT_THAT(gte_succ->control_predecessors(), ElementsAre(gte0));
+  EXPECT_THAT(sibling2->control_predecessors(), ::testing::IsEmpty());
+  EXPECT_THAT(sibling2->control_successors(), ::testing::IsEmpty());
+
+  sibling2->MergeFusionInstructionIntoMultiOutput(sibling1);
+
+  // Both sibling1 and gte0 are removed; sibling2 inherits all incoming and
+  // outgoing control dependencies from both.
+  EXPECT_THAT(sibling2->control_predecessors(),
+              UnorderedElementsAre(pred_op, gte_pred));
+  EXPECT_THAT(sibling2->control_successors(),
+              UnorderedElementsAre(succ_op, gte_succ));
+  EXPECT_THAT(succ_op->control_predecessors(), ElementsAre(sibling2));
+  EXPECT_THAT(gte_succ->control_predecessors(), ElementsAre(sibling2));
+}
+
 TEST_F(HloInstructionTest, UnfuseInstruction) {
   const std::string& hlo_string = R"(
     HloModule mof
@@ -3591,15 +3726,13 @@ TEST_F(HloInstructionTest, SetupDerivedInstructionResultAccuracy) {
 
   HloInstruction* attr_tanh = builder.AddInstruction(
       HloInstruction::CreateUnary(r0f32_, HloOpcode::kTanh, x));
-  FrontendAttributes attributes;
-  (*attributes.mutable_map())["key"] = "val";
-  attr_tanh->set_frontend_attributes(attributes);
-  EXPECT_FALSE(attr_tanh->frontend_attributes().map().empty());
+  attr_tanh->set_frontend_attribute("key", "val");
+  EXPECT_TRUE(attr_tanh->has_frontend_attributes());
   EXPECT_FALSE(attr_tanh->has_result_accuracy());
 
   attr_tanh->SetupDerivedInstruction(derived_exp.get());
   EXPECT_FALSE(derived_exp->has_result_accuracy());
-  EXPECT_EQ(derived_exp->frontend_attributes().map().at("key"), "val");
+  EXPECT_EQ(derived_exp->get_frontend_attribute("key"), "val");
 }
 
 }  // namespace

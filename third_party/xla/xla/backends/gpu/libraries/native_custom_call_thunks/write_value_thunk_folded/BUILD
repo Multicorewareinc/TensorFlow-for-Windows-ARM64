@@ -52,14 +52,14 @@ cc_library(
     deps = [
         ":write_value_folded_kernel",
         "//xla:shape_util",
-        "//xla/backends/gpu/codegen/kernels:custom_kernel",
         "//xla/backends/gpu/libraries/native_custom_call_thunks:native_custom_call_emitter_context",
         "//xla/backends/gpu/libraries/native_custom_call_thunks:native_custom_call_handler_registration",
-        "//xla/backends/gpu/runtime:custom_kernel_thunk",
+        "//xla/backends/gpu/libraries/native_custom_call_thunks:native_custom_call_handler_utils",
         "//xla/backends/gpu/runtime:thunk",
         "//xla/codegen/emitters:kernel_arguments",
         "//xla/ffi:attributes",
         "//xla/hlo/ir:hlo",
+        "//xla/service:shaped_slice",
         "//xla/stream_executor:kernel_args_packing_spec",
         "//xla/stream_executor:kernel_spec",
         "//xla/stream_executor:launch_dim",
@@ -81,6 +81,8 @@ xla_cc_binary(
     visibility = ["//visibility:public"],
     deps = [
         ":write_value_thunk_folded_handler",
+        "//xla/backends/gpu:nvptx_compiler",
+        "//xla/backends/gpu:nvptx_compiler_impl",  # buildcleaner: keep
         "//xla/backends/gpu/target_config",
         "//xla/hlo/ir:hlo",
         "//xla/hlo/parser:hlo_parser",
@@ -88,8 +90,6 @@ xla_cc_binary(
         "//xla/service:compiled_module",
         "//xla/service:compiler",
         "//xla/service:gpu_topology",
-        "//xla/service/gpu:nvptx_compiler",
-        "//xla/service/gpu:nvptx_compiler_impl",  # buildcleaner: keep
         "//xla/stream_executor:device_description_proto_cc",
         "//xla/stream_executor/cuda:all_runtime",
         "//xla/stream_executor/cuda:cuda_platform",

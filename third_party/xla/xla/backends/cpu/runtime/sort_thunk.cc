@@ -21,7 +21,6 @@ limitations under the License.
 #include <cstdint>
 #include <cstring>
 #include <functional>
-#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -29,9 +28,9 @@ limitations under the License.
 #include <vector>
 
 #include "absl/algorithm/container.h"
+#include "absl/base/attributes.h"
 #include "absl/base/call_once.h"
 #include "absl/base/dynamic_annotations.h"
-#include "absl/base/optimization.h"
 #include "absl/container/inlined_vector.h"
 #include "absl/memory/memory.h"
 #include "absl/status/status_macros.h"
@@ -42,10 +41,11 @@ limitations under the License.
 #include "xla/backends/cpu/runtime/function_library.h"
 #include "xla/backends/cpu/runtime/sort_lib.h"
 #include "xla/backends/cpu/runtime/thunk.h"
+#include "xla/backends/cpu/runtime/work_queue.h"
 #include "xla/layout_util.h"
 #include "xla/primitive_util.h"
 #include "xla/runtime/buffer_use.h"
-#include "xla/service/buffer_assignment.h"
+#include "xla/service/buffer_allocation.h"
 #include "xla/shape.h"
 #include "xla/shape_util.h"
 #include "xla/stream_executor/device_address.h"
@@ -60,6 +60,18 @@ limitations under the License.
 #include "unsupported/Eigen/CXX11/Tensor"
 
 namespace xla::cpu {
+
+// Adapts a jit-compiled comparator to LessThan.  Jit-compiled functions have no
+// CFI type hashes, so the indirect call into them must skip the CFI check.
+namespace {
+struct JitComparator {
+  FunctionLibrary::Comparator* comparator;
+
+  ABSL_ATTRIBUTE_NO_SANITIZE_CFI bool operator()(const void** data) const {
+    return comparator(data);
+  }
+};
+}  // namespace
 
 // Conceptually we have a 3-dimensional shape:
 //
@@ -206,17 +218,11 @@ tsl::AsyncValueRef<SortThunk::ExecuteEvent> SortThunk::Execute(
     absl::StatusOr<FunctionLibrary::Comparator*> comparator =
         params.function_library->ResolveFunction<FunctionLibrary::Comparator>(
             comparator_name_);
-
-    if (ABSL_PREDICT_TRUE(comparator.ok())) {
-      less_than_ = [comparator](const void** data) {
-        bool result;
-        (*comparator)(&result, nullptr, data, nullptr, nullptr, nullptr);
-        ABSL_ANNOTATE_MEMORY_IS_INITIALIZED(&result, sizeof(result));
-        return result;
-      };
-    } else {
-      less_than_ = std::move(comparator.status());
+    if (!comparator.ok()) {
+      less_than_ = comparator.status();
+      return;
     }
+    less_than_ = LessThan(JitComparator{*comparator});
   });
 
   ABSL_RETURN_IF_ERROR(less_than_.status());
@@ -239,10 +245,7 @@ tsl::AsyncValueRef<SortThunk::ExecuteEvent> SortThunk::Execute(
     if (raw_data.size() == 1 && direction.has_value()) {
       primitive_util::ArrayTypeSwitch(
           [&](auto type) {
-            if constexpr ((primitive_util::IsFloatingPointType(type) &&
-                           primitive_util::BitWidth(type) >= 16) ||
-                          (primitive_util::IsIntegralType(type) &&
-                           primitive_util::BitWidth(type) >= 8)) {
+            if constexpr (IsSupportedKeyType(type)) {
               using T = primitive_util::NativeTypeOf<type>;
               internal::SortInplace<T>(sort_dims, start_slice, end_slice,
                                        reinterpret_cast<T*>(raw_data[0]),
@@ -255,14 +258,11 @@ tsl::AsyncValueRef<SortThunk::ExecuteEvent> SortThunk::Execute(
           first_element_type);
     } else if (raw_data.size() == 2 && direction.has_value() &&
                (sort_dims.inner_dim_size == 1 ||
-                sort_dims.sort_dim_size <= 65536)) {
+                sort_dims.sort_dim_size <= kMaxSortDimSize)) {
       size_t val_size = primitive_sizes[1];
       primitive_util::ArrayTypeSwitch(
           [&](auto key_type) {
-            if constexpr ((primitive_util::IsFloatingPointType(key_type) &&
-                           primitive_util::BitWidth(key_type) >= 16) ||
-                          (primitive_util::IsIntegralType(key_type) &&
-                           primitive_util::BitWidth(key_type) >= 8)) {
+            if constexpr (IsSupportedKeyType(key_type)) {
               using Key = primitive_util::NativeTypeOf<key_type>;
               auto* keys = reinterpret_cast<Key*>(raw_data[0]);
               switch (val_size) {
@@ -323,24 +323,15 @@ tsl::AsyncValueRef<SortThunk::ExecuteEvent> SortThunk::Execute(
 
   // Use intra-op thread pool to sort slices in parallel.
   int64_t num_tasks = CeilOfRatio(num_slices, grain_slices);
-
-  tsl::CountDownAsyncValueRef<ExecuteEvent> event(num_tasks);
-
-  for (int64_t t = 1; t < num_tasks; ++t) {
-    int64_t start_slice = t * grain_slices;
-    int64_t end_slice = std::min(num_slices, start_slice + grain_slices);
-    params.intra_op_threadpool->getPool()->Schedule(
-        [sort_slice_range, start_slice, end_slice, event]() mutable {
-          sort_slice_range(start_slice, end_slice);
-          event.CountDown();
-        });
-  }
-
-  // Execute the first task in the caller thread.
-  sort_slice_range(0, grain_slices);
-  event.CountDown();
-
-  return event.AsRef();
+  size_t num_workers = std::min<size_t>(
+      num_tasks, params.intra_op_threadpool->numThreadsInPool());
+  return Worker::Parallelize(
+      params.intra_op_threadpool->getPool(), num_workers, num_tasks,
+      [sort_slice_range, grain_slices, num_slices](size_t t) {
+        int64_t start_slice = static_cast<int64_t>(t) * grain_slices;
+        int64_t end_slice = std::min(num_slices, start_slice + grain_slices);
+        sort_slice_range(start_slice, end_slice);
+      });
 }
 
 SortThunk::BufferUses SortThunk::buffer_uses() const {

@@ -30,6 +30,7 @@ limitations under the License.
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/types/span.h"
 #include "highwayhash/arch_specific.h"
 #include "highwayhash/hh_types.h"
 #include "highwayhash/highwayhash.h"
@@ -45,37 +46,28 @@ limitations under the License.
 
 namespace xla {
 
-namespace {
-// Struct to hold all call instructions and called computations in a module.
-struct HloCalls {
-  // All callsites are guaranteed to be `kCall` instructions.
-  absl::flat_hash_set<HloInstruction*> call_sites;
-  absl::flat_hash_set<HloComputation*> targets;
-};
-
-// Iterates through all instructions in the module's computations
-// and collects all `HloInstruction`s with opcode `kCall` into 'call_sites'
-// and all unique computations targeted by these calls into 'targets'.
-// It only retains call sites and targets that could potentially be duplicates
-// by filtering out computations with unique properties (instruction count,
-// parameter count).
-HloCalls CollectHloCalls(
+UnflattenCallGraph::HloCalls UnflattenCallGraph::CollectHloCalls(
     HloModule* module,
     const absl::flat_hash_set<absl::string_view>& execution_threads) {
   std::unique_ptr<CallGraph> call_graph =
       CallGraph::Build(module, execution_threads);
   HloCalls calls;
+  absl::flat_hash_set<const HloComputation*> seen_targets;
   absl::flat_hash_map<uint64_t, uint64_t> count_num_instructions,
       count_num_params;
 
   for (const CallGraphNode& node : call_graph->nodes()) {
     for (const CallSite& callsite : node.callsites()) {
-      if (callsite.instruction()->opcode() == HloOpcode::kCall) {
-        calls.call_sites.insert(callsite.instruction());
+      if (callsite.instruction()->opcode() == HloOpcode::kCall &&
+          (!should_unflatten_call_ ||
+           should_unflatten_call_(callsite.instruction()))) {
+        calls.call_sites.push_back(callsite.instruction());
         HloComputation* target = callsite.instruction()->to_apply();
-        calls.targets.insert(target);
-        ++count_num_instructions[target->instruction_count()];
-        ++count_num_params[target->num_parameters()];
+        if (seen_targets.insert(target).second) {
+          calls.targets.push_back(target);
+          ++count_num_instructions[target->instruction_count()];
+          ++count_num_params[target->num_parameters()];
+        }
       }
     }
   }
@@ -83,24 +75,20 @@ HloCalls CollectHloCalls(
   // Remove computations that cannot be duplicates: if a computation is unique
   // in terms of instruction count or parameter count it implies it cannot be
   // identical to any other computation.
-  for (auto it = calls.call_sites.begin(), end = calls.call_sites.end();
-       it != end;) {
-    // `erase()` will invalidate `it`, so advance `it` first.
-    auto copy_it = it++;
-    HloComputation* computation = (*copy_it)->to_apply();
-    if (count_num_instructions[computation->instruction_count()] == 1 ||
-        count_num_params[computation->num_parameters()] == 1) {
-      calls.targets.erase(computation);
-      calls.call_sites.erase(copy_it);
-    }
-  }
+  auto is_unique = [&](const HloComputation* computation) {
+    return count_num_instructions[computation->instruction_count()] == 1 ||
+           count_num_params[computation->num_parameters()] == 1;
+  };
+  std::erase_if(calls.targets, is_unique);
+  std::erase_if(calls.call_sites, [&](const HloInstruction* call_site) {
+    return is_unique(call_site->to_apply());
+  });
   return calls;
 }
-}  // namespace
 
 absl::StatusOr<std::vector<UnflattenCallGraph::ComputationHashResult>>
 UnflattenCallGraph::HashComputations(
-    const absl::flat_hash_set<HloComputation*>& called_computations) {
+    absl::Span<HloComputation* const> called_computations) {
   auto hash_computation =
       [&](HloComputation* computation) -> ComputationHashResult {
     // Secret key used for hashing. Since we're not worried about attackers,
@@ -133,18 +121,19 @@ absl::Status UnflattenCallGraph::ValidateComputationHashes(
     const std::vector<ComputationHashResult>& hash_results,
     const absl::flat_hash_map<uint64_t, const ComputationHashResult*>&
         hash_to_canonical) {
-  auto validate_against_canonical = [&](const ComputationHashResult& result) {
+  auto validate_against_canonical =
+      [&](const ComputationHashResult& result) -> absl::Status {
     uint64_t candidate_hash = result.hash;
     const std::string& candidate_fingerprint = result.fingerprint;
     const std::string& canonical_fingerprint =
         hash_to_canonical.at(candidate_hash)->fingerprint;
 
     if (candidate_fingerprint != canonical_fingerprint) {
-      return absl::InternalError(
-          absl::StrCat("Hash collision detected. Hash: ", candidate_hash, "\n",
-                       "Hashes are equal but fingerprints are different.\n",
-                       "Computation 1:\n", candidate_fingerprint, "\n",
-                       "Computation 2:\n", canonical_fingerprint, "\n"));
+      return InternalStrCat(
+          "Hash collision detected. Hash: ", candidate_hash, "\n",
+          "Hashes are equal but fingerprints are different.\n",
+          "Computation 1:\n", candidate_fingerprint, "\n", "Computation 2:\n",
+          canonical_fingerprint, "\n");
     }
     return absl::OkStatus();
   };

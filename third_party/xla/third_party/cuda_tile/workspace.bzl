@@ -5,8 +5,8 @@ load("//third_party:repo.bzl", "tf_mirror_urls")
 
 def repo():
     """Imports CUDA Tile IR."""
-    CUDA_TILE_COMMIT = "af2417041cc939b87ef56d92cfdcf61737c5457e"
-    CUDA_TILE_SHA256 = "81597e49469171bf8fa7319fbd44ebe133001521f484589e3dd3fb3fad282dc0"
+    CUDA_TILE_COMMIT = "25732e3308abd43c0aa9007a7b3b012598bbcf15"
+    CUDA_TILE_SHA256 = "aec27b90ca5b83a654175c9a95470e3bcacd512fea271892dbe76e920d8f98e4"
 
     quilt_http_archive(
         name = "cuda_tile",

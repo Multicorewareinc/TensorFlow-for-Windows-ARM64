@@ -22,7 +22,6 @@ limitations under the License.
 
 #include "absl/container/inlined_vector.h"
 #include "absl/functional/any_invocable.h"
-#include "absl/functional/function_ref.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
@@ -30,22 +29,20 @@ limitations under the License.
 #include "absl/types/span.h"
 #include "xla/backends/gpu/collectives/cancellation_token.h"
 #include "xla/backends/gpu/collectives/gpu_communicator.h"
+#include "xla/backends/gpu/collectives/gxl_communicator.h"
 #include "xla/core/collectives/communicator.h"
 #include "xla/core/collectives/rank_id.h"
 #include "xla/core/collectives/reduction_kind.h"
 #include "xla/core/collectives/symmetric_memory.h"
 #include "xla/future.h"
 #include "xla/stream_executor/device_address.h"
-#include "xla/stream_executor/stream.h"
 #include "xla/xla_data.pb.h"
 
-namespace mori::collective {
+namespace mori::ccl {
 class CollectivesFacade;
-}  // namespace mori::collective
+}  // namespace mori::ccl
 
 namespace xla::gpu {
-
-class MoriCollectives;
 
 // Dummy symmetric memory for the MORI backend. MORI collective buffers are
 // allocated directly from the symmetric shmem heap, so the local device
@@ -71,12 +68,11 @@ class MoriSymmetricMemory : public SymmetricMemory {
 // XLA collectives communicator wrapping a MORI communicator.
 class MoriCommunicator : public GpuCommunicator {
  public:
-  friend class MoriCollectives;
   ~MoriCommunicator() override;
 
   static absl::StatusOr<std::unique_ptr<MoriCommunicator>> Create(
-      MoriCollectives* coll, std::shared_ptr<CancellationToken> cancel,
-      int rank, absl::Span<const int> rank_to_pe);
+      std::shared_ptr<CancellationToken> cancel, int rank,
+      absl::Span<const int> rank_to_pe);
 
   // MoriCommunicator is not copyable or movable.
   MoriCommunicator(const MoriCommunicator&) = delete;
@@ -89,7 +85,7 @@ class MoriCommunicator : public GpuCommunicator {
   absl::StatusOr<size_t> CurrentRank() final;
 
   absl::StatusOr<std::unique_ptr<SymmetricMemory>> CreateSymmetricMemory(
-      se::DeviceAddressBase addr) final {
+      se::DeviceAddressBase addr, bool symmetric_window) final {
     // Dummy implementation: MORI buffers are already allocated from the
     // symmetric shmem heap, so the local device address is the symmetric
     // handle. Just wrap and return it unchanged.
@@ -140,19 +136,30 @@ class MoriCommunicator : public GpuCommunicator {
   // or aborted.
   absl::Status PollUntilDone() const;
 
+  // Serves the GXL ragged-all-to-all and all-gather hooks
+  // (--xla_gpu_enable_gxl_ragged_all_to_all) with MORI kernels.
+  GxlCommunicator* gxl_communicator() const final { return gxl_.get(); }
+
  private:
-  absl::Status GroupLaunch(absl::FunctionRef<absl::Status()> group);
+  class GxlAdapter;
+
+  absl::Status LaunchRaggedAllToAll(
+      se::DeviceAddressBase input, se::DeviceAddressBase output,
+      se::DeviceAddressBase input_offsets, se::DeviceAddressBase send_sizes,
+      se::DeviceAddressBase output_offsets, PrimitiveType dtype,
+      int64_t num_row_elements, int64_t num_total_updates,
+      const Executor& executor);
 
   absl::Status LaunchAllReduce(se::DeviceAddressBase send_buffer,
                                se::DeviceAddressBase recv_buffer,
                                PrimitiveType dtype, size_t count,
                                ReductionKind reduction_kind,
-                               const Executor& executor) final;
+                               const Executor& executor, bool is_rma) final;
 
   absl::Status LaunchBroadcast(se::DeviceAddressBase send_buffer,
                                se::DeviceAddressBase recv_buffer,
                                PrimitiveType dtype, size_t count, RankId root,
-                               const Executor& executor) final {
+                               const Executor& executor, bool is_rma) final {
     return absl::UnimplementedError("Not implemented");
   }
 
@@ -160,17 +167,18 @@ class MoriCommunicator : public GpuCommunicator {
                                    se::DeviceAddressBase recv_buffer,
                                    PrimitiveType dtype, size_t count,
                                    ReductionKind reduction_kind,
-                                   const Executor& executor) final;
+                                   const Executor& executor, bool is_rma) final;
 
   absl::Status LaunchAllGather(se::DeviceAddressBase send_buffer,
                                se::DeviceAddressBase recv_buffer,
                                PrimitiveType dtype, size_t count,
-                               const Executor& executor) final;
+                               const Executor& executor, bool is_rma) final;
 
   absl::Status LaunchAllToAll(
       absl::InlinedVector<se::DeviceAddressBase, 4> send_buffers,
       absl::InlinedVector<se::DeviceAddressBase, 4> recv_buffers,
-      PrimitiveType dtype, size_t count, const Executor& executor) final;
+      PrimitiveType dtype, size_t count, const Executor& executor,
+      bool is_rma) final;
 
   absl::Status LaunchCollectivePermute(se::DeviceAddressBase send_buffer,
                                        se::DeviceAddressBase recv_buffer,
@@ -194,26 +202,18 @@ class MoriCommunicator : public GpuCommunicator {
   std::string ToString() const final;
 
  private:
-  // Executes f on executor_, or calls f directly if executor_ is null.
-  Future<> Execute(absl::AnyInvocable<absl::Status() &&> f) const;
+  MoriCommunicator(std::shared_ptr<CancellationToken> cancel)
+      : cancel_(std::move(cancel)) {}
 
-  MoriCommunicator(MoriCollectives* coll,
-                   std::shared_ptr<CancellationToken> cancel)
-      : collectives_(coll), cancel_(std::move(cancel)) {}
-
-  MoriCollectives* collectives_;  // Parent MoriCollectives instance
-
-  // This communicator's participant set (NOT the global MORI clique). `rank_`
-  // is this rank within the collective, `num_ranks_` the participant count.
-  int rank_ = 0;
-  int num_ranks_ = 0;
-  // Owns this communicator's staging buffer + group counters (created in
-  // Create(), freed by the facade dtor before ShmemFinalize). Header-only
-  // facade.
-  std::unique_ptr<::mori::collective::CollectivesFacade> facade_;
+  // CollectivesFacade instance for this communicator's device
+  std::unique_ptr<mori::ccl::CollectivesFacade> facade_;
+  // GxlAdapter holding a back-pointer to this communicator.
+  std::unique_ptr<GxlCommunicator> gxl_;
   // Should all pending collectives cancel?
   std::shared_ptr<CancellationToken> cancel_;
   bool aborted_ = false;  // Has Abort() been called?
+  // If a collective launch is split into async start/done pairs (yet unwired).
+  bool is_async_ = false;
 };
 
 }  // namespace xla::gpu

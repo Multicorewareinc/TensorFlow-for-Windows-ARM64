@@ -30,7 +30,6 @@ visibility = [
     # copybara:uncomment "//learning/brain/contrib/eager/numlib/benchmarks/kumamon:__subpackages__",
     # copybara:uncomment "//learning/brain/mobile/lite/tooling/model_analyzer:__subpackages__",
     # copybara:uncomment "//tensorflow_serving/model_servers:__subpackages__",
-    # copybara:uncomment "//third_party/odml/model_customization/quantization:__subpackages__",
 ]
 
 package(
@@ -47,16 +46,33 @@ tf_py_build_info_genrule(
 py_library(
     name = "build_info",
     srcs = ["build_info.py"],
+    type_checking = False,
 )
 
 py_library(
     name = "windows_lib_diagnostics",
     srcs = ["windows_lib_diagnostics.py"],
+    type_checking = False,
+)
+
+tf_py_strict_test(
+    name = "windows_lib_diagnostics_test",
+    size = "small",
+    srcs = ["windows_lib_diagnostics_test.py"],
+    main = "windows_lib_diagnostics_test.py",
+    tags = [
+        "no_pip",
+    ],
+    deps = [
+        ":client_testlib",
+        ":windows_lib_diagnostics",
+    ],
 )
 
 py_library(
     name = "self_check",
     srcs = ["self_check.py"],
+    type_checking = False,
     deps = if_oss(
         [
             ":build_info",
@@ -68,6 +84,7 @@ py_library(
 py_library(
     name = "benchmark",
     srcs = ["benchmark.py"],
+    type_checking = False,
     visibility = visibility + ["//tensorflow:internal"],
     deps = [
         ":gfile",
@@ -84,11 +101,13 @@ py_library(
 py_library(
     name = "analytics",
     srcs = ["analytics.py"],
+    type_checking = False,
 )
 
 py_library(
     name = "device_context",
     srcs = ["device_context.py"],
+    type_checking = False,
     deps = [
         "//tensorflow/python/framework:ops",
         "//tensorflow/python/ops:control_flow_ops",
@@ -98,6 +117,7 @@ py_library(
 py_library(
     name = "test",
     srcs = ["googletest.py"],
+    type_checking = False,
     # copybara:uncomment_begin(google-only)
     # visibility = visibility + ["//tensorflow:internal"],
     # copybara:uncomment_end_and_comment_begin
@@ -152,7 +172,6 @@ tf_py_strict_test(
         ":client_testlib",
         ":sysconfig",
         ":test",
-        "//tensorflow:tensorflow_py",
     ],
 )
 
@@ -236,6 +255,7 @@ tf_python_pybind_extension(
 py_library(
     name = "client_testlib",
     srcs = ["test.py"],
+    type_checking = False,
     # copybara:uncomment_begin(google-only)
     # visibility = visibility + [
     # "//third_party/cloud_tpu/convergence_tools:__subpackages__",
@@ -259,6 +279,7 @@ py_library(
 py_library(
     name = "app",
     srcs = ["app.py"],
+    type_checking = False,
     deps = [
         ":flags",
         "//tensorflow/python/util:_pywrap_util_port",
@@ -270,6 +291,7 @@ py_library(
 py_library(
     name = "sysconfig",
     srcs = ["sysconfig.py"],
+    type_checking = False,
     deps = [
         ":build_info",
         "//tensorflow/python/client:pywrap_tf_session",
@@ -281,6 +303,7 @@ py_library(
 py_library(
     name = "__init__",
     srcs = ["__init__.py"],
+    type_checking = False,
     deps = [
     ],
 )
@@ -288,6 +311,7 @@ py_library(
 py_library(
     name = "control_imports",
     srcs = ["control_imports.py"],
+    type_checking = False,
     deps = [
     ],
 )
@@ -295,11 +319,13 @@ py_library(
 py_library(
     name = "parameterized",
     srcs = ["parameterized.py"],
+    type_checking = False,
 )
 
 py_library(
     name = "remote_utils",
     srcs = ["remote_utils.py"],
+    type_checking = False,
     deps = [
     ],
 )
@@ -307,6 +333,7 @@ py_library(
 py_library(
     name = "gfile",
     srcs = ["gfile.py"],
+    type_checking = False,
     # copybara:uncomment_begin(google-only)
     # visibility = visibility,
     # copybara:uncomment_end_and_comment_begin
@@ -324,6 +351,7 @@ py_library(
 py_library(
     name = "tf_logging",
     srcs = ["tf_logging.py"],
+    type_checking = False,
     # copybara:uncomment_begin(google-only)
     # visibility = visibility + [
     # "//learning/brain/contrib/learn:__pkg__",
@@ -349,6 +377,7 @@ py_library(
 py_library(
     name = "flags",
     srcs = ["flags.py"],
+    type_checking = False,
     visibility = ["//visibility:public"],
     deps = [
         "//tensorflow/python/util:tf_decorator_py",
@@ -359,6 +388,7 @@ py_library(
 py_library(
     name = "resource_loader",
     srcs = ["resource_loader.py"],
+    type_checking = False,
     visibility = ["//visibility:public"],
     deps = [
         ":tf_logging",

@@ -429,7 +429,7 @@ config_setting(
 )
 
 config_setting(
-    name = "windows_arm64",
+    name = "windows_aarch64",
     constraint_values = [
         "@platforms//cpu:aarch64",
         "@platforms//os:windows",
@@ -719,24 +719,30 @@ config_setting(
 
 config_setting(
     name = "macos_x86_64_with_framework_shared_object",
+    constraint_values = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:macos",
+    ],
     define_values = {
         "framework_shared_object": "true",
     },
     values = {
         "apple_platform_type": "macos",
-        "cpu": "darwin",
     },
     visibility = ["//visibility:public"],
 )
 
 config_setting(
     name = "macos_arm64_with_framework_shared_object",
+    constraint_values = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:macos",
+    ],
     define_values = {
         "framework_shared_object": "true",
     },
     values = {
         "apple_platform_type": "macos",
-        "cpu": "darwin_arm64",
     },
     visibility = ["//visibility:public"],
 )
@@ -1053,6 +1059,7 @@ package_group(
         "//tensorflow_models/google/recml/...",
         "//third_party/cloud_tpu/convergence_tools/sdc_monitoring/...",
         "//third_party/cloud_tpu/inference_converter/...",
+        "//third_party/odml/model_explorer/...",
         "//third_party/pathways/...",
         "//third_party/py/cloud_ml_autoflow/...",
         "//third_party/py/envlogger/...",
@@ -1110,8 +1117,8 @@ bzl_library(
     deps = [
         ":tf_version_bzl",
         # copybara:uncomment "//devtools/build_cleaner/skylark:build_defs_lib",
-        # copybara:uncomment "@rules_cc//cc:core_rules",
-        "@rules_cc//cc/common",
+        # copybara:uncomment "@rules_cc//cc:cc_library",
+        "@rules_cc//cc/common",  # copybara:comment_replace "@rules_cc//cc/common:cc_info",
         "@rules_java//java:rules",
         "@xla//xla/tsl:tsl_bzl",
         "@xla//xla/tsl:tsl_default_bzl",
@@ -1125,6 +1132,7 @@ bzl_library(
         "@bazel_skylib//rules:common_settings",
         "@local_config_cuda//cuda:build_defs_bzl",
         "@local_config_rocm//rocm:build_defs_bzl",
+        # copybara:uncomment "@local_config_rocm//rocm:hipcc_build_defs_bzl",
         "@local_config_tensorrt//:build_defs_bzl",
     ],
 )
@@ -1369,6 +1377,7 @@ tf_cc_shared_library(
         "//tensorflow/compiler/mlir/lite/python:flatbuffer_to_mlir",
         "//tensorflow/compiler/mlir/lite/python:graphdef_to_tfl_flatbuffer",
         "//tensorflow/compiler/mlir/lite/python:jax_to_tfl_flatbuffer",
+        "//tensorflow/compiler/mlir/lite/python:mlir_bytecode_to_tflite",
         "//tensorflow/compiler/mlir/lite/python:saved_model_to_tfl_flatbuffer",
         "//tensorflow/compiler/mlir/lite/quantization/lite:quantize_model",
         "//tensorflow/compiler/mlir/quantization/common/quantization_lib:quantization_config",
@@ -1744,6 +1753,8 @@ py_strict_library(
         "//tensorflow/lite/python/authoring",
         "//tensorflow/python:no_contrib",
         "//tensorflow/python/profiler:profiler_client",
+        "@pypi//keras_nightly",
+        "@pypi//tb_nightly",
     ],
 )
 # copybara:comment_end

@@ -176,8 +176,10 @@ void ExtractOp::build(OpBuilder& b, OperationState& result,
                       ValueRange offsets, ArrayRef<int64_t> sizes,
                       ArrayRef<int64_t> strides, ArrayRef<int64_t> shape,
                       ArrayRef<int64_t> layout) {
-  build(b, result, result_type, src, getAsOpFoldResult(offsets), sizes, strides,
-        shape, layout);
+  SmallVector<OpFoldResult> mixed_offsets(offsets.begin(), offsets.end());
+  (void)foldDynamicIndexList(mixed_offsets, /*onlyNonNegative=*/true);
+  build(b, result, result_type, src, mixed_offsets, sizes, strides, shape,
+        layout);
 }
 
 class ExtractOpOffsetsSizesStridesFolder final
@@ -234,8 +236,9 @@ void InsertOp::build(OpBuilder& b, OperationState& result, Value src, Value dst,
                      ValueRange offsets, ArrayRef<int64_t> sizes,
                      ArrayRef<int64_t> strides, ArrayRef<int64_t> shape,
                      ArrayRef<int64_t> layout) {
-  build(b, result, src, dst, getAsOpFoldResult(offsets), sizes, strides, shape,
-        layout);
+  SmallVector<OpFoldResult> mixed_offsets(offsets.begin(), offsets.end());
+  (void)foldDynamicIndexList(mixed_offsets, /*onlyNonNegative=*/true);
+  build(b, result, src, dst, mixed_offsets, sizes, strides, shape, layout);
 }
 
 class InsertOpOffsetsSizesStridesFolder final
@@ -320,6 +323,26 @@ LogicalResult PtrToMemrefOp::verify() {
     return failure();
   }
 
+  return success();
+}
+
+LogicalResult BlockBarrierOp::verify() {
+  if (getBarrierMode() == BarrierMode::kSymmetric) {
+    if (getSignalSlot() || getSignalStride() != 0) {
+      return emitOpError(
+          "symmetric barrier_mode requires signal_slot to be omitted and "
+          "signal_stride to be 0");
+    }
+    return success();
+  }
+  if (getSignalStride() <= 0) {
+    return emitOpError(
+        "asymmetric barrier_mode requires a positive signal_stride");
+  }
+  if (!getSignalSlot()) {
+    return emitOpError(
+        "asymmetric barrier_mode requires signal_slot to be specified");
+  }
   return success();
 }
 

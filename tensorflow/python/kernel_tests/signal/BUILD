@@ -26,6 +26,7 @@ py_library(
     name = "test_util",
     srcs = ["test_util.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         "//tensorflow/core:protos_all_py",
         "//tensorflow/python/grappler:tf_optimizer",
@@ -60,9 +61,11 @@ cuda_py_strict_test(
     deps = [
         "//tensorflow/core:protos_all_py",
         "//tensorflow/python/eager:context",
+        "//tensorflow/python/eager:def_function",
         "//tensorflow/python/framework:config",
         "//tensorflow/python/framework:dtypes",
         "//tensorflow/python/framework:errors",
+        "//tensorflow/python/framework:tensor_spec",
         "//tensorflow/python/framework:test_lib",
         "//tensorflow/python/ops:array_ops",
         "//tensorflow/python/ops:gradient_checker_v2",
@@ -181,6 +184,7 @@ cuda_py_strict_test(
     deps = [
         ":test_util",
         "//tensorflow/python/eager:context",
+        "//tensorflow/python/eager:def_function",
         "//tensorflow/python/framework:for_generated_wrappers",
         "//tensorflow/python/framework:tensor_spec",
         "//tensorflow/python/framework:test_lib",

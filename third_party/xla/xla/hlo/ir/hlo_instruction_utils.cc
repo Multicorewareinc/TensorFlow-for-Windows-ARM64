@@ -22,6 +22,7 @@ limitations under the License.
 #include <vector>
 
 #include "absl/algorithm/container.h"
+#include "absl/container/flat_hash_set.h"
 #include "absl/container/inlined_vector.h"
 #include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
@@ -29,9 +30,10 @@ limitations under the License.
 #include "absl/status/status_macros.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
+#include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "re2/re2.h"
-#include "xla/hlo/ir/hlo_casting_utils.h"
+#include "xla/comparison_util.h"
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_instructions.h"
@@ -39,6 +41,7 @@ limitations under the License.
 #include "xla/primitive_util.h"
 #include "xla/shape.h"
 #include "xla/shape_util.h"
+#include "xla/status_macros.h"
 #include "xla/util.h"
 #include "xla/xla_data.pb.h"
 
@@ -75,10 +78,18 @@ void AddOrUpdateVectorOfPairsAsAttribute(HloInstruction* instr,
                                       "}");
                     }) +
       "}";
-  FrontendAttributes attributes;
-  attributes = instr->frontend_attributes();
-  (*attributes.mutable_map())[attr_name] = intervals_str;
-  instr->set_frontend_attributes(attributes);
+  instr->set_frontend_attribute(attr_name, intervals_str);
+}
+
+void UpdateFrontendAttributes(
+    HloInstruction* instruction, FrontendAttributes updates,
+    absl::Span<const absl::string_view> attributes_to_remove) {
+  for (absl::string_view key : attributes_to_remove) {
+    instruction->erase_frontend_attribute(key);
+  }
+  for (const auto& [key, value] : updates.map()) {
+    instruction->set_frontend_attribute(key, value);
+  }
 }
 
 int32_t NestingDepth(const HloInstruction* hlo) {
@@ -105,6 +116,32 @@ bool IsTopKStable(const HloCustomCallInstruction* inst) {
   return true;
 }
 
+void SetTopKStability(HloCustomCallInstruction* inst, bool is_stable) {
+  std::string replacement =
+      absl::StrCat("is_stable = ", is_stable ? "true" : "false");
+  std::string cfg = inst->raw_backend_config_string();
+  static const LazyRE2 kIsStableRegex = {R"((?i)is_stable\s*=\s*(true|false))"};
+  if (!RE2::Replace(&cfg, *kIsStableRegex, replacement)) {
+    static const LazyRE2 kNonEmptyDictEndRegex = {R"(([^\s\{])\s*\}\s*$)"};
+    if (!RE2::Replace(&cfg, *kNonEmptyDictEndRegex,
+                      absl::StrCat("\\1, ", replacement, "}"))) {
+      cfg = absl::StrCat("{", replacement, "}");
+    }
+  }
+  inst->set_raw_backend_config_string(cfg);
+}
+
+ComparisonOrder GetTopKOrder(const HloCustomCallInstruction* inst) {
+  static const LazyRE2 kOrderRegex = {R"(order\s*=\s*"?([A-Z]+))"};
+  absl::string_view order_str;
+  if (RE2::PartialMatch(inst->raw_backend_config_string(), *kOrderRegex,
+                        &order_str)) {
+    return ShortStringToComparisonOrder(order_str).value_or(
+        ComparisonOrder::kTotal);
+  }
+  return ComparisonOrder::kTotal;
+}
+
 namespace async {
 namespace {
 
@@ -122,7 +159,11 @@ HloInstructionT* FindAsyncStartImpl(HloInstructionT* instr) {
     instr = GetHloOperand(instr, 0);
   }
   HloInstructionT* producer = FindAsyncProducer(instr);
+  absl::flat_hash_set<const HloInstruction*> visited;
   while (producer != nullptr && producer->opcode() == HloOpcode::kAsyncUpdate) {
+    if (!visited.insert(producer).second) {
+      return nullptr;
+    }
     if (producer->operand_count() == 0 ||
         GetHloOperand(producer, 0) == nullptr) {
       return nullptr;
@@ -410,9 +451,12 @@ TraceDataflowPath(HloInstruction* from,
   if (from == nullptr || from->operand_count() == 0) {
     return std::nullopt;
   }
+  ShapeIndex index;
+  absl::flat_hash_set<std::pair<const HloInstruction*, ShapeIndex>> visited;
   std::vector<AsyncTraceStep> backward_steps;
-  HloInstruction* target =
-      TraceAsyncDataflow(from->mutable_operand(0), is_target, &backward_steps);
+  HloInstruction* target = async_detail::TraceAsyncDataflowImpl(
+      from->mutable_operand(0), is_target, index, visited, &backward_steps,
+      async_detail::WhileBoundaryPolicy::kStop);
   if (target == nullptr) {
     return std::nullopt;
   }
@@ -433,50 +477,100 @@ std::optional<std::vector<AsyncTraceStep>> TraceDataflowPath(
 
 absl::StatusOr<HloInstruction*> PropagateDataflow(
     absl::Span<const AsyncTraceStep> forward_path, HloInstruction* source) {
-  HloInstruction* current = source;
-  for (const auto& step : forward_path) {
+  TF_RET_CHECK(source != nullptr);
+  struct PlannedStep {
+    HloInstruction* node;
+    int64_t operand_index;
+    Shape new_shape;
+  };
+  auto plan_tuple_step =
+      [](HloInstruction* node, int64_t operand_index,
+         const Shape& current_shape) -> absl::StatusOr<PlannedStep> {
+    TF_RET_CHECK(node->shape().IsTuple())
+        << "Expected tuple shape for forward dataflow step: "
+        << node->ToString();
+    TF_RET_CHECK(operand_index >= 0 && operand_index < node->operand_count() &&
+                 operand_index <
+                     static_cast<int64_t>(node->shape().tuple_shapes().size()))
+        << "Forward dataflow operand index " << operand_index
+        << " out of bounds for " << node->ToString();
+    Shape next_shape = node->shape();
+    *next_shape.mutable_tuple_shapes(operand_index) = current_shape;
+    return PlannedStep{node, operand_index, std::move(next_shape)};
+  };
+
+  // Validate and compute replacement shapes before mutating any instruction so
+  // invalid paths fail with zero partial updates. The parent and uniqueness
+  // checks also guard direct callers that construct `forward_path` outside
+  // `TraceDataflowPath`.
+  std::vector<PlannedStep> planned_steps;
+  planned_steps.reserve(forward_path.size());
+  absl::flat_hash_set<const HloInstruction*> seen = {source};
+  for (const AsyncTraceStep& step : forward_path) {
     HloInstruction* node = step.instruction;
+    TF_RET_CHECK(node != nullptr);
+    const Shape& current_shape = planned_steps.empty()
+                                     ? source->shape()
+                                     : planned_steps.back().new_shape;
     switch (node->opcode()) {
       case HloOpcode::kTuple: {
-        ABSL_RETURN_IF_ERROR(node->ReplaceOperandWithDifferentShape(
-            step.operand_index, current));
-        *node->mutable_shape()->mutable_tuple_shapes(step.operand_index) =
-            current->shape();
+        ABSL_ASSIGN_OR_RETURN(
+            PlannedStep planned,
+            plan_tuple_step(node, step.operand_index, current_shape));
+        planned_steps.push_back(std::move(planned));
         break;
       }
       case HloOpcode::kGetTupleElement: {
-        ABSL_RETURN_IF_ERROR(node->ReplaceOperandWithDifferentShape(0, current));
-        *node->mutable_shape() =
-            current->shape().tuple_shapes(node->tuple_index());
+        TF_RET_CHECK(node->operand_count() > 0)
+            << "Forward dataflow step has no operands: " << node->ToString();
+        TF_RET_CHECK(
+            current_shape.IsTuple() && node->tuple_index() >= 0 &&
+            node->tuple_index() <
+                static_cast<int64_t>(current_shape.tuple_shapes().size()))
+            << "Incompatible shape " << current_shape.ToString()
+            << " for forward dataflow step: " << node->ToString();
+        planned_steps.push_back(
+            {node, 0, current_shape.tuple_shapes(node->tuple_index())});
         break;
       }
       case HloOpcode::kOptimizationBarrier: {
         if (node->operand_count() > 1) {
-          ABSL_RETURN_IF_ERROR(node->ReplaceOperandWithDifferentShape(
-              step.operand_index, current));
-          *node->mutable_shape()->mutable_tuple_shapes(step.operand_index) =
-              current->shape();
+          ABSL_ASSIGN_OR_RETURN(
+              PlannedStep planned,
+              plan_tuple_step(node, step.operand_index, current_shape));
+          planned_steps.push_back(std::move(planned));
         } else {
-          ABSL_RETURN_IF_ERROR(node->ReplaceOperandWithDifferentShape(0, current));
-          *node->mutable_shape() = current->shape();
+          TF_RET_CHECK(node->operand_count() > 0)
+              << "Forward dataflow step has no operands: " << node->ToString();
+          planned_steps.push_back({node, 0, current_shape});
         }
         break;
       }
-      case HloOpcode::kCopy: {
-        ABSL_RETURN_IF_ERROR(node->ReplaceOperandWithDifferentShape(0, current));
-        *node->mutable_shape() = current->shape();
-        break;
-      }
+      case HloOpcode::kCopy:
       case HloOpcode::kCustomCall: {
-        ABSL_RETURN_IF_ERROR(node->ReplaceOperandWithDifferentShape(0, current));
-        *node->mutable_shape() = current->shape();
+        TF_RET_CHECK(node->operand_count() > 0)
+            << "Forward dataflow step has no operands: " << node->ToString();
+        planned_steps.push_back({node, 0, current_shape});
         break;
       }
-      default: {
+      default:
         return Internal("Unsupported forward step: %s", node->ToString());
-      }
     }
-    current = node;
+    TF_RET_CHECK(node->parent() == source->parent())
+        << "Forward dataflow step " << node->name()
+        << " is in a different computation than source " << source->name();
+    TF_RET_CHECK(seen.insert(node).second)
+        << "Non-simple forward dataflow path visits instruction more than "
+           "once: "
+        << node->name();
+  }
+
+  HloInstruction* current = source;
+  for (PlannedStep& planned : planned_steps) {
+    ABSL_RETURN_IF_ERROR(planned.node->ReplaceOperandWithDifferentShape(
+        planned.operand_index, current));
+    *planned.node->mutable_shape() = std::move(planned.new_shape);
+    current = planned.node;
   }
   return current;
 }

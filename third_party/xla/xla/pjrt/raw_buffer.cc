@@ -16,10 +16,13 @@ limitations under the License.
 #include "xla/pjrt/raw_buffer.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <utility>
 #include <vector>
 
 #include "absl/functional/any_invocable.h"
+#include "absl/functional/function_ref.h"
+#include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
@@ -28,6 +31,7 @@ limitations under the License.
 #include "absl/types/span.h"
 #include "xla/future.h"
 #include "xla/pjrt/async_work_runner.h"
+#include "xla/pjrt/c/pjrt_c_api.h"
 #include "xla/pjrt/c/pjrt_c_api_device_event.h"
 #include "xla/pjrt/c/pjrt_c_api_raw_buffer_extension.h"
 #include "xla/pjrt/c/pjrt_c_api_status_utils.h"
@@ -35,14 +39,87 @@ limitations under the License.
 #include "xla/pjrt/device_event_utils.h"
 #include "xla/pjrt/pjrt_client.h"
 #include "xla/pjrt/staging_buffer.h"
+#include "xla/pjrt/strided_gather.h"
 #include "xla/shape.h"
 #include "xla/tsl/concurrency/async_value.h"
 #include "xla/tsl/concurrency/async_value_ref.h"
 #include "xla/tsl/concurrency/ref_count.h"
+#include "xla/tsl/util/no_cfi_call.h"
 
 namespace xla {
 
 namespace {
+
+// C function table of an external DMA access whose `access` is one of our own
+// tsl::AsyncValue<ExternalDmaAccess>.
+tsl::AsyncValue* BuiltinAccessValue(const PJRT_ExternalDmaAccess* access) {
+  return static_cast<tsl::AsyncValue*>(access->access);
+}
+
+const PJRT_ExternalDmaAccess_FunctionTable kBuiltinExternalDmaAccessVtable = {
+    /*struct_size=*/PJRT_ExternalDmaAccess_FunctionTable_STRUCT_SIZE,
+    /*extension_start=*/nullptr,
+    /*destroy=*/
+    +[](PJRT_ExternalDmaAccess* access) {
+      BuiltinAccessValue(access)->DropRef();
+    },
+    /*get_event=*/
+    +[](const PJRT_ExternalDmaAccess* access) -> PJRT_DeviceEvent {
+      return PjRtDeviceEventPtr::FromAsyncValue(BuiltinAccessValue(access))
+          .ToC();
+    },
+    /*get_info=*/
+    +[](const PJRT_ExternalDmaAccess* access, int* fd, uint64_t* offset,
+        uint64_t* size) -> PJRT_Error* {
+      tsl::AsyncValue* value = BuiltinAccessValue(access);
+      if (value->IsError()) {
+        return pjrt::StatusToPjRtError(value->GetError());
+      }
+      if (!value->IsConcrete()) {
+        return pjrt::StatusToPjRtError(absl::FailedPreconditionError(
+            "PJRT_ExternalDmaAccess get_info called before its event is "
+            "ready."));
+      }
+      const PjRtRawBufferInterface::ExternalDmaInfo& info =
+          value->get<PjRtRawBufferInterface::ExternalDmaAccess>().info();
+      *fd = info.fd;
+      *offset = info.offset;
+      *size = info.size;
+      return nullptr;
+    },
+    /*get_region_id=*/
+    +[](const PJRT_ExternalDmaAccess* access,
+        uint64_t* region_id) -> PJRT_Error* {
+      tsl::AsyncValue* value = BuiltinAccessValue(access);
+      if (value->IsError()) {
+        return pjrt::StatusToPjRtError(value->GetError());
+      }
+      if (!value->IsConcrete()) {
+        return pjrt::StatusToPjRtError(absl::FailedPreconditionError(
+            "PJRT_ExternalDmaAccess get_region_id called before its event is "
+            "ready."));
+      }
+      *region_id = value->get<PjRtRawBufferInterface::ExternalDmaAccess>()
+                       .info()
+                       .region_id;
+      return nullptr;
+    },
+};
+
+// An external DMA access obtained from a plugin through the C function table.
+class CApiExternalDmaAccess : public PjRtRawBufferInterface::ExternalDmaAccess {
+ public:
+  CApiExternalDmaAccess(PjRtRawBufferInterface::ExternalDmaInfo info,
+                        PJRT_ExternalDmaAccess access)
+      : ExternalDmaAccess(info), access_(access) {}
+  ~CApiExternalDmaAccess() override {
+    tsl::NoCfiCall(access_.vtable->destroy, &access_);
+  }
+
+ private:
+  PJRT_ExternalDmaAccess access_;
+};
+
 class HostRawBufferPjRtStagingBuffer : public PjRtStagingBuffer {
  public:
   HostRawBufferPjRtStagingBuffer(absl::Span<uint8_t> data,
@@ -111,6 +188,40 @@ absl::StatusOr<std::vector<PjRtRawBufferRef>> PjRtRawBuffer::MultiSlice(
 
 void PjRtRawBuffer::DecrefAfter(PjRtDeviceEventRefVector events) {
   xla::RunWhenReady(events, [this]() { DropRef(); });
+}
+
+void PjRtRawBuffer::ScheduleCopySliceTo(
+    PjRtDeviceEventRefVector transfer_dependency_events,
+    const StridedGather& gather, PjRtRawBufferRef dst_raw_buffer,
+    PjRtDeviceEventPromiseRef definition_event_promise,
+    PjRtDeviceEventPromiseRef src_usage_event_promise,
+    absl::AnyInvocable<void(absl::Status) &&> allocation_event) {
+  absl::Status status =
+      absl::UnimplementedError("ScheduleCopySliceTo is not supported.");
+  if (allocation_event) {
+    std::move(allocation_event)(status);
+  }
+  if (definition_event_promise) {
+    definition_event_promise.SetError(status);
+  }
+  if (src_usage_event_promise) {
+    src_usage_event_promise.SetError(status);
+  }
+}
+
+void PjRtRawBuffer::ScheduleUpdateSlice(
+    PjRtDeviceEventRefVector transfer_dependency_events,
+    const StridedGather& gather, PjRtRawBufferRef src_raw_buffer,
+    PjRtDeviceEventPromiseRef definition_event_promise,
+    PjRtDeviceEventPromiseRef src_usage_event_promise) {
+  absl::Status status =
+      absl::UnimplementedError("ScheduleUpdateSlice is not supported.");
+  if (definition_event_promise) {
+    definition_event_promise.SetError(status);
+  }
+  if (src_usage_event_promise) {
+    src_usage_event_promise.SetError(status);
+  }
 }
 
 absl::StatusOr<PjRtRawBufferRef> PjRtRawBuffer::CreateRawAliasOfBuffer(
@@ -214,9 +325,7 @@ const PJRT_RawBuffer_FunctionTable PjRtRawBuffer::kRawBufferVtable = {
     },
     /*get_memory_space=*/
     +[](const PJRT_RawBuffer* raw_buffer) -> PJRT_Memory* {
-      return static_cast<const PjRtRawBuffer*>(raw_buffer)
-          ->memory_space()
-          ->ToCApiPtr();
+      return static_cast<const PjRtRawBuffer*>(raw_buffer)->c_memory_space();
     },
     /*get_host_pointer=*/
     +[](const PJRT_RawBuffer* raw_buffer) -> void* {
@@ -314,8 +423,9 @@ const PJRT_RawBuffer_FunctionTable PjRtRawBuffer::kRawBufferVtable = {
               ? absl::AnyInvocable<void(absl::Status) &&>()
               : [allocation_event_callback,
                  allocation_event_user_data](absl::Status status) {
-                  allocation_event_callback(pjrt::StatusToPjRtError(status),
-                                            allocation_event_user_data);
+                  tsl::NoCfiCall(allocation_event_callback,
+                                 pjrt::StatusToPjRtError(status),
+                                 allocation_event_user_data);
                 };
 
       if (transfer_dependency_events != nullptr) {
@@ -331,17 +441,34 @@ const PJRT_RawBuffer_FunctionTable PjRtRawBuffer::kRawBufferVtable = {
                         std::move(cpp_allocation_event));
       }
     },
+    /*acquire_external_dma_access=*/
+    +[](PJRT_RawBuffer* raw_buffer,
+        PJRT_ExternalDmaAccess* access) -> PJRT_Error* {
+      tsl::AsyncValueRef<PjRtRawBufferInterface::ExternalDmaAccess> cpp_access =
+          static_cast<PjRtRawBuffer*>(raw_buffer)->AcquireExternalDmaAccess();
+      CHECK(cpp_access) << "AcquireExternalDmaAccess returned a null ref.";
+      // The async value itself is the C handle; the caller takes our reference.
+      *access = {&kBuiltinExternalDmaAccessVtable, cpp_access.release()};
+      return nullptr;
+    },
 };
 
 PjRtRawBuffer::PjRtRawBuffer() { vtable = &kRawBufferVtable; }
+
+tsl::AsyncValueRef<PjRtRawBufferInterface::ExternalDmaAccess>
+PjRtRawBuffer::AcquireExternalDmaAccess() {
+  return tsl::MakeErrorAsyncValueRef(absl::UnimplementedError(
+      "External DMA is not supported by this PjRtRawBuffer."));
+}
 
 absl::StatusOr<PjRtDeviceEventRef>
 PjRtRawBufferInterface::CopyRawHostToDeviceAndReturnEvent(
     const void* src, int64_t offset, int64_t transfer_size,
     PjRtDeviceEventRefVector dependencies) {
   PJRT_DeviceEvent device_event;
-  PJRT_Error* error = vtable->copy_raw_host_to_device_and_return_event(
-      this, src, offset, transfer_size, &dependencies.ToC(), &device_event);
+  PJRT_Error* error = tsl::NoCfiCall(
+      vtable->copy_raw_host_to_device_and_return_event, this, src, offset,
+      transfer_size, &dependencies.ToC(), &device_event);
   if (error != nullptr) {
     return pjrt::PjrtErrorToStatus(error);
   }
@@ -353,8 +480,9 @@ PjRtRawBufferInterface::CopyRawDeviceToHostAndReturnEvent(
     void* dst, int64_t offset, int64_t transfer_size,
     PjRtDeviceEventRefVector dependencies) {
   PJRT_DeviceEvent device_event;
-  PJRT_Error* error = vtable->copy_raw_device_to_host_and_return_event(
-      this, dst, offset, transfer_size, &dependencies.ToC(), &device_event);
+  PJRT_Error* error = tsl::NoCfiCall(
+      vtable->copy_raw_device_to_host_and_return_event, this, dst, offset,
+      transfer_size, &dependencies.ToC(), &device_event);
   if (error != nullptr) {
     return pjrt::PjrtErrorToStatus(error);
   }
@@ -362,23 +490,25 @@ PjRtRawBufferInterface::CopyRawDeviceToHostAndReturnEvent(
 }
 
 void* PjRtRawBufferInterface::OpaqueDeviceMemoryDataPointer() const {
-  return vtable->opaque_device_memory_data_pointer(this);
+  return tsl::NoCfiCall(vtable->opaque_device_memory_data_pointer, this);
 }
 
-void PjRtRawBufferInterface::AddRef() { vtable->inc_ref(this); }
+void PjRtRawBufferInterface::AddRef() { tsl::NoCfiCall(vtable->inc_ref, this); }
 
-void PjRtRawBufferInterface::DropRef() { vtable->dec_ref(this); }
+void PjRtRawBufferInterface::DropRef() {
+  tsl::NoCfiCall(vtable->dec_ref, this);
+}
 
 PjRtMemorySpace* PjRtRawBufferInterface::memory_space() const {
-  return PjRtMemorySpace::FromC(vtable->get_memory_space(this));
+  return PjRtMemorySpace::FromC(tsl::NoCfiCall(vtable->get_memory_space, this));
 }
 
 void* PjRtRawBufferInterface::GetHostPointer() const {
-  return vtable->get_host_pointer(this);
+  return tsl::NoCfiCall(vtable->get_host_pointer, this);
 }
 
 size_t PjRtRawBufferInterface::GetOnDeviceSizeInBytes() const {
-  return vtable->get_on_device_size_in_bytes(this);
+  return tsl::NoCfiCall(vtable->get_on_device_size_in_bytes, this);
 }
 
 Future<> PjRtRawBufferInterface::CopyRawHostToDevice(const void* src,
@@ -397,13 +527,14 @@ Future<> PjRtRawBufferInterface::CopyRawDeviceToHost(void* dst, int64_t offset,
 }
 
 bool PjRtRawBufferInterface::is_mutable() const {
-  return vtable->is_mutable(this);
+  return tsl::NoCfiCall(vtable->is_mutable, this);
 }
 
 absl::StatusOr<PjRtDeviceEventRef>
 PjRtRawBufferInterface::MakeAllocationReadyEvent() {
   PJRT_DeviceEvent device_event;
-  PJRT_Error* error = vtable->make_allocation_ready_event(this, &device_event);
+  PJRT_Error* error =
+      tsl::NoCfiCall(vtable->make_allocation_ready_event, this, &device_event);
   if (error != nullptr) {
     return pjrt::PjrtErrorToStatus(error);
   }
@@ -412,7 +543,8 @@ PjRtRawBufferInterface::MakeAllocationReadyEvent() {
 
 PjRtDeviceEventPtr PjRtRawBufferInterface::GetRawBufferAsyncValue() {
   PJRT_DeviceEvent device_event;
-  PJRT_Error* error = vtable->get_raw_buffer_async_value(this, &device_event);
+  PJRT_Error* error =
+      tsl::NoCfiCall(vtable->get_raw_buffer_async_value, this, &device_event);
   if (error != nullptr) {
     LOG(FATAL) << "Failed to get raw buffer async value: "
                << pjrt::PjrtErrorToStatus(error);
@@ -423,7 +555,8 @@ PjRtDeviceEventPtr PjRtRawBufferInterface::GetRawBufferAsyncValue() {
 absl::StatusOr<PjRtRawBufferRef> PjRtRawBufferInterface::Slice(int64_t offset,
                                                                int64_t size) {
   PJRT_RawBuffer* sliced_c_buffer;
-  PJRT_Error* error = vtable->slice(this, offset, size, &sliced_c_buffer);
+  PJRT_Error* error =
+      tsl::NoCfiCall(vtable->slice, this, offset, size, &sliced_c_buffer);
   if (error != nullptr) {
     return pjrt::PjrtErrorToStatus(error);
   }
@@ -432,6 +565,64 @@ absl::StatusOr<PjRtRawBufferRef> PjRtRawBufferInterface::Slice(int64_t offset,
     return absl::UnimplementedError("Slice not supported");
   }
   return tsl::TakeRef(static_cast<PjRtRawBuffer*>(sliced_c_buffer));
+}
+
+tsl::AsyncValueRef<PjRtRawBufferInterface::ExternalDmaAccess>
+PjRtRawBufferInterface::AcquireExternalDmaAccess() {
+  // Plugins built before this slot was appended have a shorter table.
+  if (vtable->struct_size < PJRT_STRUCT_SIZE(PJRT_RawBuffer_FunctionTable,
+                                             acquire_external_dma_access) ||
+      vtable->acquire_external_dma_access == nullptr) {
+    return tsl::MakeErrorAsyncValueRef(absl::UnimplementedError(
+        "External DMA is not supported by this PJRT plugin."));
+  }
+  PJRT_ExternalDmaAccess c_access;
+  PJRT_Error* error =
+      tsl::NoCfiCall(vtable->acquire_external_dma_access, this, &c_access);
+  if (error != nullptr) {
+    return tsl::MakeErrorAsyncValueRef(pjrt::PjrtErrorToStatus(error));
+  }
+  // Same binary: the plugin's async value is already an ExternalDmaAccess.
+  if (c_access.vtable == &kBuiltinExternalDmaAccessVtable) {
+    return tsl::AsyncValueRef<ExternalDmaAccess>(
+        tsl::TakeRef(BuiltinAccessValue(&c_access)));
+  }
+
+  // The access is destroyed exactly once: right away on error, otherwise when
+  // the last reference to `result` is dropped.
+  PjRtDeviceEventPtr event(
+      tsl::NoCfiCall(c_access.vtable->get_event, &c_access));
+  auto result = tsl::MakeUnconstructedAsyncValueRef<CApiExternalDmaAccess>();
+  event.AndThen([result, c_access, event]() mutable {
+    if (auto error = event.GetErrorIfPresent();
+        error.has_value() && !error->ok()) {
+      tsl::NoCfiCall(c_access.vtable->destroy, &c_access);
+      result.SetError(*error);
+      return;
+    }
+    ExternalDmaInfo info;
+    if (PJRT_Error* error = tsl::NoCfiCall(c_access.vtable->get_info, &c_access,
+                                           &info.fd, &info.offset, &info.size);
+        error != nullptr) {
+      tsl::NoCfiCall(c_access.vtable->destroy, &c_access);
+      result.SetError(pjrt::PjrtErrorToStatus(error));
+      return;
+    }
+    if (c_access.vtable->struct_size >=
+            PJRT_STRUCT_SIZE(PJRT_ExternalDmaAccess_FunctionTable,
+                             get_region_id) &&
+        c_access.vtable->get_region_id != nullptr) {
+      if (PJRT_Error* error = tsl::NoCfiCall(c_access.vtable->get_region_id,
+                                             &c_access, &info.region_id);
+          error != nullptr) {
+        tsl::NoCfiCall(c_access.vtable->destroy, &c_access);
+        result.SetError(pjrt::PjrtErrorToStatus(error));
+        return;
+      }
+    }
+    result.emplace(info, c_access);
+  });
+  return result;
 }
 
 absl::StatusOr<std::vector<PjRtRawBufferRef>>
@@ -458,10 +649,10 @@ static void RawBufferInterfaceScheduleCopyToHelper(
   PJRT_RawBuffer* c_dst = dst_raw_buffer.get();
 
   PJRT_DeviceEventPromise* c_def_promise = definition_event_promise.get();
-  c_def_promise->vtable->inc_ref(c_def_promise);
+  tsl::NoCfiCall(c_def_promise->vtable->inc_ref, c_def_promise);
 
   PJRT_DeviceEventPromise* c_usage_promise = src_usage_event_promise.get();
-  c_usage_promise->vtable->inc_ref(c_usage_promise);
+  tsl::NoCfiCall(c_usage_promise->vtable->inc_ref, c_usage_promise);
 
   absl::AnyInvocable<void(absl::Status) &&>* cb = nullptr;
   void (*c_callback)(PJRT_Error*, void*) = nullptr;
@@ -480,8 +671,8 @@ static void RawBufferInterfaceScheduleCopyToHelper(
     };
   }
 
-  vtable->schedule_copy_to(src, c_deps, c_dst, c_def_promise, c_usage_promise,
-                           c_callback, cb);
+  tsl::NoCfiCall(vtable->schedule_copy_to, src, c_deps, c_dst, c_def_promise,
+                 c_usage_promise, c_callback, cb);
 }
 
 void PjRtRawBufferInterface::CopyTo(
@@ -512,6 +703,54 @@ void PjRtRawBufferInterface::DecrefAfter(PjRtDeviceEventRefVector events) {
     cpp_buf->DecrefAfter(std::move(events));
   } else {
     xla::RunWhenReady(events, [this]() { DropRef(); });
+  }
+}
+
+void PjRtRawBufferInterface::ScheduleCopySliceTo(
+    PjRtDeviceEventRefVector transfer_dependency_events,
+    const StridedGather& gather, PjRtRawBufferRef dst_raw_buffer,
+    PjRtDeviceEventPromiseRef definition_event_promise,
+    PjRtDeviceEventPromiseRef src_usage_event_promise,
+    absl::AnyInvocable<void(absl::Status) &&> allocation_event) {
+  if (auto* cpp_buf = down_cast<PjRtRawBuffer>()) {
+    cpp_buf->ScheduleCopySliceTo(
+        std::move(transfer_dependency_events), gather,
+        std::move(dst_raw_buffer), std::move(definition_event_promise),
+        std::move(src_usage_event_promise), std::move(allocation_event));
+    return;
+  }
+  absl::Status status =
+      absl::UnimplementedError("ScheduleCopySliceTo is not supported.");
+  if (allocation_event) {
+    std::move(allocation_event)(status);
+  }
+  if (definition_event_promise) {
+    definition_event_promise.SetError(status);
+  }
+  if (src_usage_event_promise) {
+    src_usage_event_promise.SetError(status);
+  }
+}
+
+void PjRtRawBufferInterface::ScheduleUpdateSlice(
+    PjRtDeviceEventRefVector transfer_dependency_events,
+    const StridedGather& gather, PjRtRawBufferRef src_raw_buffer,
+    PjRtDeviceEventPromiseRef definition_event_promise,
+    PjRtDeviceEventPromiseRef src_usage_event_promise) {
+  if (auto* cpp_buf = down_cast<PjRtRawBuffer>()) {
+    cpp_buf->ScheduleUpdateSlice(std::move(transfer_dependency_events), gather,
+                                 std::move(src_raw_buffer),
+                                 std::move(definition_event_promise),
+                                 std::move(src_usage_event_promise));
+    return;
+  }
+  absl::Status status =
+      absl::UnimplementedError("ScheduleUpdateSlice is not supported.");
+  if (definition_event_promise) {
+    definition_event_promise.SetError(status);
+  }
+  if (src_usage_event_promise) {
+    src_usage_event_promise.SetError(status);
   }
 }
 

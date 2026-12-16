@@ -257,7 +257,7 @@ class TensorListStack : public OpKernel {
     auto output_flat = output->shaped<T, 2>({1, output->NumElements()});
 
 #if GOOGLE_CUDA || TENSORFLOW_USE_ROCM
-    if (std::is_same<Device, Eigen::GpuDevice>::value) {
+    if (std::is_same_v<Device, Eigen::GpuDevice>) {
       ConcatGPU<T>(c, inputs_flat, output, &output_flat);
       return;
     }
@@ -573,7 +573,7 @@ class TensorListConcat : public OpKernel {
     auto output_flat = output->shaped<T, 2>({1, output->NumElements()});
 
 #if GOOGLE_CUDA || TENSORFLOW_USE_ROCM
-    if (std::is_same<Device, Eigen::GpuDevice>::value) {
+    if (std::is_same_v<Device, Eigen::GpuDevice>) {
       ConcatGPU<T>(c, inputs_flat, output, &output_flat);
       return;
     }
@@ -640,6 +640,8 @@ class TensorListSplit : public OpKernel {
                                  ? &CopyTensorPluggableDevice<T>
                                  : &CopyTensor<Device, T>;
 
+    const int64_t expected_first_dim =
+        element_shape.unknown_rank() ? -1 : element_shape.dim_size(0);
     int64_t start = 0;
     int64_t end = 0;
     for (int i = 0; i < lengths.shape().dim_size(0); ++i) {
@@ -647,12 +649,20 @@ class TensorListSplit : public OpKernel {
       OP_REQUIRES(c, length >= 0,
                   absl::InvalidArgumentError(
                       absl::StrCat("Invalid value in lengths: ", length)));
-      end = start + length;
       OP_REQUIRES(
-          c, end <= input_tensor.shape().dim_size(0),
+          c, length <= input_tensor.shape().dim_size(0) - start,
           absl::InvalidArgumentError(absl::StrCat(
-              "Attempting to slice [", start, ", ", end,
+              "Attempting to slice [", start, ", ",
+              (start <= std::numeric_limits<int64_t>::max() - length
+                   ? absl::StrCat(start + length)
+                   : absl::StrCat(start, " + ", length)),
               "] from tensor with length ", input_tensor.shape().dim_size(0))));
+      OP_REQUIRES(c, expected_first_dim == -1 || length == expected_first_dim,
+                  absl::InvalidArgumentError(
+                      absl::StrCat("Length ", length, " at index ", i,
+                                   " is not compatible with element_shape ",
+                                   element_shape.DebugString())));
+      end = start + length;
       Tensor tmp = input_tensor.Slice(start, end);
       start = end;
       // TODO(apassos) maybe not always align; but weird compiler bugs seem to
@@ -764,7 +774,7 @@ class TensorListGather : public OpKernel {
     auto output_flat = output->shaped<T, 2>({1, output->NumElements()});
 
 #if GOOGLE_CUDA || TENSORFLOW_USE_ROCM
-    if (std::is_same<Device, Eigen::GpuDevice>::value) {
+    if (std::is_same_v<Device, Eigen::GpuDevice>) {
       ConcatGPU<T>(c, inputs_flat, output, &output_flat);
       return;
     }
@@ -881,6 +891,14 @@ class TensorListScatterIntoExistingList : public OpKernel {
                 absl::InvalidArgumentError(absl::StrCat(
                     "Tensor must be at least a vector, but saw shape: ",
                     input_tensor.shape().DebugString())));
+    TensorShape element_shape(input_tensor.shape());
+    element_shape.RemoveDim(0);
+    OP_REQUIRES(c, l->element_shape.IsCompatibleWith(element_shape),
+                absl::InvalidArgumentError(absl::StrCat(
+                    "Tried to scatter tensors with incompatible shape into a "
+                    "list. Item element shape: ",
+                    element_shape.DebugString(),
+                    " list shape: ", l->element_shape.DebugString())));
     OP_REQUIRES(c, TensorShapeUtils::IsVector(indices.shape()),
                 absl::InvalidArgumentError(absl::StrCat(
                     "Expected indices to be a vector, but received shape: ",
@@ -935,7 +953,7 @@ class TensorListScatterIntoExistingList : public OpKernel {
     // (undefined behavior) before the comparison/resize below.
     const size_t needed = static_cast<size_t>(max_index) + 1;
     if (needed > output_list->tensors().size()) {
-      output_list->tensors().resize(needed);
+      output_list->tensors().resize(needed, Tensor(DT_INVALID));
     }
 
     // Scatter the values.
@@ -1012,8 +1030,24 @@ class TensorListScatter : public OpKernel {
           highest_index = i;
         }
       }
-      output_list.tensors().resize(std::max(highest_index + 1, num_elements),
-                                   Tensor(DT_INVALID));
+      // TensorListLength returns int32, so highest_index + 1 must be
+      // representable as int32 before the list is resized. Same guard as
+      // TensorListScatterIntoExistingList (#list_kernels.h).
+      OP_REQUIRES(
+          c, highest_index < std::numeric_limits<int32_t>::max(),
+          absl::InvalidArgumentError(absl::StrCat(
+              "TensorListScatter: index ", highest_index,
+              " would produce a list length that is not representable as "
+              "int32")));
+      // Compute the required size as size_t: highest_index == INT32_MAX would
+      // overflow the signed `highest_index + 1` (undefined behavior).
+      const size_t needed_from_indices =
+          highest_index < 0 ? 0 : static_cast<size_t>(highest_index) + 1;
+      const size_t needed =
+          num_elements > 0
+              ? std::max(needed_from_indices, static_cast<size_t>(num_elements))
+              : needed_from_indices;
+      output_list.tensors().resize(needed, Tensor(DT_INVALID));
     }
 
     OP_REQUIRES_OK(c,

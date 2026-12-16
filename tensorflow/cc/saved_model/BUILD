@@ -296,6 +296,7 @@ py_binary(
         ":saved_model_static_hashtable_asset_data",
     ],
     strict_deps = True,
+    type_checking = False,
     deps = [
         "//tensorflow/python/client:session",
         "//tensorflow/python/compat:v2_compat",
@@ -321,6 +322,7 @@ py_binary(
 #     name = "testdata/generate_chunked_models",
 #     srcs = ["testdata/generate_chunked_models.py"],
 #     strict_deps = True,
+#     type_checking = False,
 #     deps = [
 #         "//tensorflow/python/compat:v2_compat",
 #         "//tensorflow/python/eager:def_function",
@@ -513,10 +515,7 @@ cc_library(
         "singleprint.cc",
         "singleprint.h",
     ],
-    visibility = [
-        "//tensorflow:__pkg__",
-        "//tensorflow/python:__pkg__",
-    ],
+    visibility = ["//visibility:private"],
     deps = [
         "//tensorflow/core/protobuf:for_core_protos_cc",
     ],
@@ -587,7 +586,6 @@ cc_library(
     name = "fingerprinting",
     hdrs = ["fingerprinting.h"],
     visibility = [
-        "//learning/brain/contrib/hub/server/ingestion:__subpackages__",
         "//learning/brain/contrib/tpu_modeling:__subpackages__",
         "//learning/gemini/deployment/disaggregation/wiz_cc:__subpackages__",
         "//learning/metadata/artifactoid/cc:__subpackages__",
@@ -722,6 +720,8 @@ tf_cc_test(
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
         "@com_google_googletest//:gtest",
+        "@xla//xla/tsl/lib/core:status_test_util",
+        "@xla//xla/tsl/platform:status_matchers",
     ],
 )
 

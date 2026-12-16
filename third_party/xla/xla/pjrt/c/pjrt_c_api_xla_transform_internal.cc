@@ -21,8 +21,6 @@ limitations under the License.
 #include <string>
 #include <utility>
 
-#include "absl/container/flat_hash_map.h"
-#include "absl/container/flat_hash_set.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
@@ -34,10 +32,12 @@ limitations under the License.
 #include "xla/pjrt/c/pjrt_c_api_status_utils.h"
 #include "xla/pjrt/c/pjrt_c_api_xla_transform_extension.h"
 #include "xla/service/hlo.pb.h"
+#include "xla/service/hlo_module_config.h"
 #include "xla/service/xla_transform.h"
 #include "xla/tsl/lib/strings/proto_serialization.h"
 #include "xla/tsl/platform/errors.h"
 #include "xla/tsl/platform/statusor.h"
+#include "xla/tsl/util/no_cfi_call.h"
 
 namespace xla {
 
@@ -56,7 +56,7 @@ class CApiXlaTransformAdapter : public HloXlaTransform {
 
   ~CApiXlaTransformAdapter() override {
     if (callbacks_ != nullptr && callbacks_->dtor != nullptr) {
-      callbacks_->dtor(callbacks_);
+      tsl::NoCfiCall(callbacks_->dtor, callbacks_);
     }
   }
 
@@ -74,11 +74,19 @@ class CApiXlaTransformAdapter : public HloXlaTransform {
     args.header.has_error = false;
     args.hlo_module.data = serialized_proto.data();
     args.hlo_module.size = serialized_proto.size();
+    std::string serialized_config;
+    if (!tsl::SerializeToStringDeterministic(module->config().ToProto(),
+                                             &serialized_config)) {
+      return absl::InternalError(
+          "CApiXlaTransformAdapter: failed to serialize HLO module config");
+    }
+    args.hlo_module_config.data = serialized_config.data();
+    args.hlo_module_config.size = serialized_config.size();
 
     if (callbacks_->transform_hlo_module == nullptr) {
       return absl::InternalError("transform_hlo_module callback is null");
     }
-    callbacks_->transform_hlo_module(callbacks_, &args);
+    tsl::NoCfiCall(callbacks_->transform_hlo_module, callbacks_, &args);
 
     absl::Status status = absl::OkStatus();
     bool changed = false;
@@ -95,13 +103,13 @@ class CApiXlaTransformAdapter : public HloXlaTransform {
                                 args.transformed_hlo_module.size))) {
         status = absl::InternalError("Failed to parse transformed HLO module");
       } else {
-        status = UpdateHloModuleFromProto(module, transformed_proto);
+        status = module->UpdateFromProto(transformed_proto);
         changed = status.ok();
       }
     }
 
     if (args.header.cleanup_fn != nullptr) {
-      args.header.cleanup_fn(args.header.data);
+      tsl::NoCfiCall(args.header.cleanup_fn, args.header.data);
     }
 
     ABSL_RETURN_IF_ERROR(status);

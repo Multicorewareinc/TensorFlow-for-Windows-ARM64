@@ -5,8 +5,8 @@ load("//third_party:repo.bzl", "tf_mirror_urls")
 
 def repo():
     """Imports Tensor IR."""
-    TENSOR_IR_COMMIT = "63692d79629e6f32a1d8757695590a59e0adbafd"
-    TENSOR_IR_SHA256 = "b80794d7c2bfb1bc1ca432d892977becba8d35ec6c18c586acbd648ccc8074dd"
+    TENSOR_IR_COMMIT = "f6e7e8c6270b119cdcbcfc5e952cf9186bdf074e"
+    TENSOR_IR_SHA256 = "448bf4dbe233605c726c8cb2be71228aa9e20796e5c2c72d644756bb501ab6c4"
 
     quilt_http_archive(
         name = "tensor_ir",

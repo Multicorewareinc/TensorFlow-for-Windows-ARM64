@@ -49,7 +49,7 @@ tf_py_strict_test(
     name = "batch_test",
     size = "medium",
     srcs = ["batch_test.py"],
-    shard_count = 8,
+    shard_count = 16,
     deps = [
         ":checkpoint_test_base",
         ":test_base",
@@ -178,6 +178,7 @@ py_library(
     name = "checkpoint_test_base",
     srcs = ["checkpoint_test_base.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         "//tensorflow/python/checkpoint",
         "//tensorflow/python/checkpoint:checkpoint_management",
@@ -433,6 +434,7 @@ tf_py_strict_test(
     deps = [
         ":test_base",
         "//tensorflow/python/data/ops:dataset_ops",
+        "//tensorflow/python/eager:context",
         "//tensorflow/python/framework:combinations",
         "//tensorflow/python/framework:constant_op",
         "//tensorflow/python/framework:dtypes",
@@ -445,6 +447,7 @@ tf_py_strict_test(
         "//tensorflow/python/ops/ragged:ragged_tensor",
         "//tensorflow/python/platform:client_testlib",
         "//third_party/py/numpy",
+        "@absl_py//absl:app",
         "@absl_py//absl/testing:parameterized",
     ],
 )
@@ -483,6 +486,7 @@ tf_py_strict_test(
         "//tensorflow/python/framework:combinations",
         "//tensorflow/python/framework:dtypes",
         "//tensorflow/python/framework:errors",
+        "//tensorflow/python/framework:ops",
         "//tensorflow/python/framework:sparse_tensor",
         "//tensorflow/python/framework:tensor_shape",
         "//tensorflow/python/ops/ragged:ragged_factory_ops",
@@ -775,12 +779,14 @@ cuda_py_strict_test(
     name = "memory_cleanup_test",
     size = "medium",
     srcs = ["memory_cleanup_test.py"],
-    shard_count = 12,
+    shard_count = 24,
     tags = [
         "no_cuda_asan",  # TODO(b/183963686)
+        "notsan",  # Whole-process RSS profiling via memory_profiler is incompatible with TSAN shadow memory/quarantine overhead.
     ],
     xla_tags = [
         "no_cuda_asan",  # TODO(b/183963686)
+        "notsan",  # Whole-process RSS profiling via memory_profiler is incompatible with TSAN shadow memory/quarantine overhead.
     ],
     deps = [
         ":test_base",
@@ -1072,7 +1078,7 @@ tf_py_strict_test(
     name = "repeat_test",
     size = "medium",
     srcs = ["repeat_test.py"],
-    shard_count = 2,
+    shard_count = 4,
     deps = [
         ":checkpoint_test_base",
         ":test_base",
@@ -1103,6 +1109,8 @@ tf_py_strict_test(
         "//tensorflow/python/data/ops:options",
         "//tensorflow/python/eager:def_function",
         "//tensorflow/python/framework:combinations",
+        "//tensorflow/python/framework:constant_op",
+        "//tensorflow/python/framework:dtypes",
         "//tensorflow/python/framework:errors",
         "//tensorflow/python/framework:ops",
         "//tensorflow/python/framework:random_seed",
@@ -1147,7 +1155,7 @@ tf_py_strict_test(
     name = "shard_test",
     size = "medium",
     srcs = ["shard_test.py"],
-    shard_count = 8,
+    shard_count = 16,
     deps = [
         ":checkpoint_test_base",
         ":test_base",
@@ -1166,7 +1174,7 @@ tf_py_strict_test(
     name = "shuffle_test",
     size = "medium",
     srcs = ["shuffle_test.py"],
-    shard_count = 8,
+    shard_count = 16,
     tags = ["requires-mem:16g"],
     deps = [
         ":checkpoint_test_base",
@@ -1201,7 +1209,7 @@ tf_py_strict_test(
     name = "skip_test",
     size = "medium",
     srcs = ["skip_test.py"],
-    shard_count = 8,
+    shard_count = 16,
     deps = [
         ":checkpoint_test_base",
         ":test_base",
@@ -1249,7 +1257,7 @@ tf_py_strict_test(
     name = "take_test",
     size = "medium",
     srcs = ["take_test.py"],
-    shard_count = 8,
+    shard_count = 16,
     deps = [
         ":checkpoint_test_base",
         ":test_base",
@@ -1290,6 +1298,7 @@ py_library(
     name = "test_base",
     srcs = ["test_base.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         "//tensorflow/python/data/experimental/ops:lookup_ops",
         "//tensorflow/python/data/experimental/ops:random_access",
@@ -1359,6 +1368,7 @@ py_library(
         "tf_record_test_base.py",
     ],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":test_base",
         "//tensorflow/core/example:example_protos_py_proto",
@@ -1418,6 +1428,7 @@ py_test(
     name = "io_test",
     srcs = ["io_test.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":checkpoint_test_base",
         ":test_base",
@@ -1436,6 +1447,7 @@ py_test(
     name = "rebatch_test",
     srcs = ["rebatch_test.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":checkpoint_test_base",
         ":test_base",

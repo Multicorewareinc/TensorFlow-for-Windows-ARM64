@@ -18,6 +18,7 @@ limitations under the License.
 #include <exception>
 #include <variant>
 
+#include "absl/base/attributes.h"
 #include "absl/base/optimization.h"
 #include "absl/log/check.h"
 #include "absl/status/status.h"
@@ -67,9 +68,21 @@ struct BackendVisitor {
         gpu.cpu_target_machine_options,
         gpu.computation_streams,
         gpu.communication_streams,
+        gpu.command_buffer_requests,
     };
   }
 };
+
+ABSL_ATTRIBUTE_NO_SANITIZE_CFI absl::StatusOr<XLA_FFI_Error*> CallFfiHandler(
+    XLA_FFI_Handler* handler, XLA_FFI_CallFrame* call_frame,
+    const char* error_context) {
+  try {
+    return (*handler)(call_frame);
+  } catch (std::exception& e) {
+    return Unknown("%s: %s", error_context, e.what());
+  }
+}
+
 }  // namespace
 
 static XLA_FFI_InvokeContext CreateExecutionContext(
@@ -83,6 +96,8 @@ static XLA_FFI_InvokeContext CreateExecutionContext(
                                           context.state_context.initialize},
       context.called_computation,
       internal::ScopedExecutionContext::GetCallExecutionContext(context),
+      context.custom_options,
+      /*encoded_custom_options=*/nullptr,
       context.extension_start};
 }
 
@@ -93,6 +108,7 @@ static absl::StatusOr<XLA_FFI_Future*> Invoke(const XLA_FFI_Api* api,
                                               const InvokeContext& context,
                                               ExecutionStage stage) {
   XLA_FFI_InvokeContext ctx = CreateExecutionContext(context);
+
   XLA_FFI_CallFrame ffi_call_frame =
       call_frame.Build(api, &ctx, static_cast<XLA_FFI_ExecutionStage>(stage));
 
@@ -100,16 +116,17 @@ static absl::StatusOr<XLA_FFI_Future*> Invoke(const XLA_FFI_Api* api,
 
   // FFI handlers might be defined in external libraries and use exceptions, so
   // take extra care to catch them and convert to a status.
-  try {
-    if constexpr (std::is_same_v<Handler, Ffi>) {
+  if constexpr (std::is_same_v<Handler, Ffi>) {
+    try {
       error = handler.Call(&ffi_call_frame);
-    } else if constexpr (std::is_same_v<Handler, XLA_FFI_Handler*>) {
-      error = (*handler)(&ffi_call_frame);
-    } else {
-      static_assert(sizeof(Handler) == 0, "Unsupported handler type");
+    } catch (std::exception& e) {
+      return Unknown("XLA FFI call failed: %s", e.what());
     }
-  } catch (std::exception& e) {
-    return Unknown("XLA FFI call failed: %s", e.what());
+  } else if constexpr (std::is_same_v<Handler, XLA_FFI_Handler*>) {
+    ABSL_ASSIGN_OR_RETURN(
+        error, CallFfiHandler(handler, &ffi_call_frame, "XLA FFI call failed"));
+  } else {
+    static_assert(sizeof(Handler) == 0, "Unsupported handler type");
   }
 
   // If FFI handler returned synchronous error, it must not launch any
@@ -117,7 +134,7 @@ static absl::StatusOr<XLA_FFI_Future*> Invoke(const XLA_FFI_Api* api,
   if (error != nullptr) {
     DCHECK_EQ(ffi_call_frame.future, nullptr)
         << "Error must not be used together with a future";
-    return TakeStatus(error);
+    return TakeError(error);
   }
 
   return ffi_call_frame.future;
@@ -210,7 +227,7 @@ absl::StatusOr<XLA_FFI_Metadata> GetMetadata(const XLA_FFI_Api* api,
     return Unknown("Fetching XLA FFI metadata failed: %s", e.what());
   }
   if (error != nullptr) {
-    return TakeStatus(error);
+    return TakeError(error);
   }
   return metadata;
 }
@@ -220,14 +237,11 @@ absl::StatusOr<XLA_FFI_Metadata> GetMetadata(const XLA_FFI_Api* api,
   XLA_FFI_Metadata metadata = PrepareMetadata();
   XLA_FFI_Metadata_Extension extension = PrepareMetadataExtension(&metadata);
   XLA_FFI_CallFrame call_frame = PrepareMetadataCallFrame(api, &extension);
-  XLA_FFI_Error* error = nullptr;
-  try {
-    error = (*handler)(&call_frame);
-  } catch (std::exception& e) {
-    return Unknown("Fetching XLA FFI metadata failed: %s", e.what());
-  }
+  ABSL_ASSIGN_OR_RETURN(
+      XLA_FFI_Error * error,
+      CallFfiHandler(handler, &call_frame, "Fetching XLA FFI metadata failed"));
   if (error != nullptr) {
-    return TakeStatus(error);
+    return TakeError(error);
   }
   return metadata;
 }

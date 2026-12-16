@@ -59,7 +59,6 @@ static mlir::OwningOpRef<mlir::ModuleOp> FlatBufferFileToMlirTranslation(
     llvm::SourceMgr* source_mgr, mlir::MLIRContext* context) {
   const llvm::MemoryBuffer* input =
       source_mgr->getMemoryBuffer(source_mgr->getMainFileID());
-  std::string error;
   auto loc =
       mlir::FileLineColLoc::get(context, input->getBufferIdentifier(), 0, 0);
   std::vector<std::string> inputs;
@@ -75,7 +74,7 @@ std::string FlatBufferFileToMlir(const std::string& model_file_or_buffer,
                                  bool input_is_filepath, bool bytecode,
                                  const std::vector<std::string>& cl_options) {
   ABSL_CONST_INIT static absl::Mutex cl_mutex(absl::kConstInit);
-  absl::MutexLock lock(&cl_mutex);
+  absl::MutexLock lock(cl_mutex);
 
   // Reset options from any previous invocation.
   llvm::cl::ResetAllOptionOccurrences();

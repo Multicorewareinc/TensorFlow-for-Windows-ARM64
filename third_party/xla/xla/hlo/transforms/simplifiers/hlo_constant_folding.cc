@@ -19,6 +19,7 @@ limitations under the License.
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -34,9 +35,11 @@ limitations under the License.
 #include "absl/time/time.h"
 #include "xla/hlo/evaluator/hlo_evaluator.h"
 #include "xla/hlo/ir/hlo_computation.h"
+#include "xla/hlo/ir/hlo_computation_utils.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_instructions.h"
 #include "xla/hlo/ir/hlo_opcode.h"
+#include "xla/hlo/pass/hlo_pass_registry.h"
 #include "xla/layout.h"
 #include "xla/layout_util.h"
 #include "xla/literal.h"
@@ -47,7 +50,7 @@ limitations under the License.
 #include "xla/tsl/platform/errors.h"
 #include "xla/tsl/platform/statusor.h"
 #include "xla/xla_data.pb.h"
-#include "tsl/platform/errors.h"
+#include "tsl/platform/platform.h"
 
 namespace xla {
 
@@ -156,6 +159,42 @@ absl::Status RecursivelyRemoveDeadInstructionAndDeadOperands(
 
 namespace {
 
+// `Literal` always stores elements in linear `minor_to_major` order without
+// layout tiles, so `HloEvaluator` folds `kBitcast` and `kBitcastConvert` by
+// reinterpreting untiled linear bytes, whereas a runtime bitcast aliases the
+// tiled physical device buffer in place. Folding produces the same element
+// values as the runtime alias only when both shapes are static and tiled with
+// matching bitwidths, element encodings, and memory spaces, and either hold at
+// most one element or keep the same dimensions and tile layout.
+bool CanFoldTiledBitcast(const Shape& src, const Shape& dst) {
+  const bool src_tiled = src.has_layout() && !src.layout().tiles().empty();
+  const bool dst_tiled = dst.has_layout() && !dst.layout().tiles().empty();
+  if (!src_tiled && !dst_tiled) {
+    return true;
+  }
+  if (!src_tiled || !dst_tiled || !src.is_static() || !dst.is_static()) {
+    return false;
+  }
+  const PrimitiveType from = src.element_type();
+  const PrimitiveType to = dst.element_type();
+  if (primitive_util::BitWidth(from) != primitive_util::BitWidth(to) ||
+      (from == PRED) != (to == PRED) || (from == F64) != (to == F64)) {
+    return false;
+  }
+  const Layout& src_layout = src.layout();
+  const Layout& dst_layout = dst.layout();
+  if (src_layout.memory_space() != dst_layout.memory_space() ||
+      src_layout.element_size_in_bits() != dst_layout.element_size_in_bits() ||
+      src_layout.dynamic_shape_metadata_prefix_bytes() !=
+          dst_layout.dynamic_shape_metadata_prefix_bytes()) {
+    return false;
+  }
+  if (ShapeUtil::ElementsIn(src) <= 1 && ShapeUtil::ElementsIn(dst) <= 1) {
+    return true;
+  }
+  return Shape::Equal().IgnoreElementType()(src, dst);
+}
+
 // Ops that move, select, or reinterpret bytes without arithmetic; folding
 // them cannot change numerics for any element type. (Pad copies the padding
 // value verbatim, dynamic-slice start indices are clamped per spec, and
@@ -172,6 +211,7 @@ bool IsPureDataMovement(HloOpcode opcode) {
     case HloOpcode::kReshape:
     case HloOpcode::kReverse:
     case HloOpcode::kSelect:
+    case HloOpcode::kShuffle:
     case HloOpcode::kSlice:
     case HloOpcode::kTranspose:
       return true;
@@ -237,7 +277,6 @@ bool IsFoldable(
     case HloOpcode::kCopyDone:
     case HloOpcode::kCopyStart:
     case HloOpcode::kCustomCall:
-    case HloOpcode::kDomain:
     case HloOpcode::kGetDimensionSize:
     case HloOpcode::kOptimizationBarrier:
     case HloOpcode::kPartitionId:
@@ -258,6 +297,10 @@ bool IsFoldable(
       if (primitive_util::BitWidth(from) != primitive_util::BitWidth(to) &&
           (primitive_util::IsSubByteNonPredType(from) ||
            primitive_util::IsSubByteNonPredType(to))) {
+        return false;
+      }
+      if (!CanFoldTiledBitcast(instruction->operand(0)->shape(),
+                               instruction->shape())) {
         return false;
       }
       break;
@@ -401,15 +444,19 @@ bool CanRewriteTupleUsers(const HloInstruction* instruction) {
 
 absl::StatusOr<bool> PropagateIdenticalConstantArguments(
     HloComputation* computation) {
+  auto caller_instructions = computation->caller_instructions();
+  if (caller_instructions.empty()) {
+    return false;
+  }
   // For each parameter, figure out if all the arguments passed to that
   // parameter in the various call sites are identical constants.
   std::vector<bool> identical_constant_parameters(computation->num_parameters(),
                                                   true);
   for (int i = 0; i < computation->num_parameters(); ++i) {
-    for (HloInstruction* call_site : computation->caller_instructions()) {
+    for (HloInstruction* call_site : caller_instructions) {
       if (call_site->operand(i)->opcode() != HloOpcode::kConstant ||
           (call_site->operand(i)->literal() !=
-           computation->caller_instructions()[0]->operand(i)->literal())) {
+           caller_instructions[0]->operand(i)->literal())) {
         identical_constant_parameters[i] = false;
         break;
       }
@@ -428,15 +475,6 @@ absl::StatusOr<bool> PropagateIdenticalConstantArguments(
       if (parameter->IsDead()) {
         continue;
       }
-      auto caller_instructions = computation->caller_instructions();
-      if (caller_instructions.size() > 1) {
-        // Sort the caller instructions by their unique id to make the
-        // compilation deterministic.
-        absl::c_sort(caller_instructions,
-                     [](const HloInstruction* a, const HloInstruction* b) {
-                       return a->unique_id() < b->unique_id();
-                     });
-      }
       const HloInstruction* constant = caller_instructions[0]->operand(i);
       ABSL_RETURN_IF_ERROR(parameter->ReplaceAllUsesWith(
           computation->AddInstruction(constant->Clone())));
@@ -446,6 +484,65 @@ absl::StatusOr<bool> PropagateIdenticalConstantArguments(
 
   return changed;
 }
+
+using SpecializationKey = HloConstantFolding::SpecializationKey;
+
+absl::StatusOr<bool> SpecializeCalls(
+    HloComputation* computation,
+    absl::flat_hash_map<SpecializationKey, HloComputation*>&
+        specialization_cache,
+    std::vector<HloComputation*>& computation_versions) {
+  auto caller_instructions = computation->caller_instructions();
+  if (caller_instructions.empty()) {
+    return false;
+  }
+  if (!absl::c_all_of(caller_instructions, [](const HloInstruction* instr) {
+        return instr->opcode() == HloOpcode::kCall;
+      })) {
+    return false;
+  }
+
+  bool changed = false;
+  bool original_computation_used = false;
+  for (HloInstruction* caller : caller_instructions) {
+    std::vector<std::optional<LiteralSlice>> arguments;
+    arguments.reserve(caller->operand_count());
+    for (const HloInstruction* operand : caller->operands()) {
+      if (operand->opcode() == HloOpcode::kConstant) {
+        arguments.push_back(LiteralSlice(operand->literal()));
+      } else {
+        arguments.push_back(std::nullopt);
+      }
+    }
+    SpecializationKey key{computation, std::move(arguments)};
+    auto it = specialization_cache.find(key);
+    HloComputation* target_comp = nullptr;
+    if (it != specialization_cache.end()) {
+      target_comp = it->second;
+    } else {
+      if (!original_computation_used) {
+        // The first argument combination for this computation uses the original
+        // computation.
+        target_comp = computation;
+        original_computation_used = true;
+      } else {
+        target_comp = hlo_computation_utils::CloneComputation(computation);
+        computation_versions.push_back(target_comp);
+      }
+      specialization_cache.emplace(key, target_comp);
+    }
+
+    if (caller->to_apply() != target_comp) {
+      caller->set_to_apply(target_comp);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+const HloPassFactory* const kHloConstantFoldingRegistration =
+    RegisterHloPassFactory<DefaultHloPassFactory<HloConstantFolding>>(
+        "constant_folding");
 
 }  // namespace
 
@@ -538,21 +635,22 @@ absl::StatusOr<bool> HloConstantFolding::RunOnComputation(
     absl::Duration slow_timeout =
         absl::Seconds(uint64_t{1} << slow_op_counter_.load());
     SlowOperationAlarm slow_alarm(slow_timeout, [instruction, slow_timeout] {
-#if NDEBUG
-      absl::string_view explanation_msg =
-          "This isn't necessarily a bug; constant-folding is "
-          "inherently a trade-off between compilation time and speed "
-          "at runtime. XLA has some guards that attempt to keep "
-          "constant folding from taking too long, but fundamentally "
-          "you'll always be able to come up with an input program that "
-          "takes a long time.\n\n"
-          "If you'd like to file a bug, run with envvar "
-          "XLA_FLAGS=--xla_dump_to=/tmp/foo and attach the results.";
-#else
-      absl::string_view explanation_msg =
-          "XLA was built without compiler optimizations, which can be "
-          "slow. Try rebuilding with -c opt.";
-#endif
+      absl::string_view explanation_msg;
+      if constexpr (tsl::kIsDebugBuild) {
+        explanation_msg =
+            "XLA was built without compiler optimizations, which can be "
+            "slow. Try rebuilding with -c opt.";
+      } else {
+        explanation_msg =
+            "This isn't necessarily a bug; constant-folding is "
+            "inherently a trade-off between compilation time and speed "
+            "at runtime. XLA has some guards that attempt to keep "
+            "constant folding from taking too long, but fundamentally "
+            "you'll always be able to come up with an input program that "
+            "takes a long time.\n\n"
+            "If you'd like to file a bug, run with envvar "
+            "XLA_FLAGS=--xla_dump_to=/tmp/foo and attach the results.";
+      }
       return absl::StrFormat(
           "Constant folding an instruction is taking > %s:\n\n"
           "  %s\n\n"  // instruction->name() or instruction->ToString()
@@ -606,11 +704,13 @@ absl::StatusOr<bool> HloConstantFolding::RunOnComputation(
 absl::StatusOr<bool> HloConstantFolding::RunImpl(
     HloModule* module,
     const absl::flat_hash_set<absl::string_view>& execution_threads) {
+  specialization_cache_.clear();
   // Limit the constant folding to 0 iterations to skip folding loops in the
   // default case. This retains the behavior from before while loop support in
   // HloEvaluator and may be revised.
   auto evaluator = std::make_unique<HloEvaluator>(
-      /*max_loop_iterations=*/options_.level == Level::kAggressive ? -1 : 0);
+      /*max_loop_iterations=*/options_.level == Level::kAggressive ? -1 : 0,
+      /*cache_call_computation_evals=*/true);
   // fast-path lets us e.g. use Eigen for matmuls.
   evaluator->set_use_fast_path(true);
 
@@ -626,10 +726,21 @@ absl::StatusOr<bool> HloConstantFolding::RunImpl(
   // arguments from callers to callees.
   for (auto it = computations.rbegin(); it != computations.rend(); ++it) {
     HloComputation* computation = *it;
-    ABSL_ASSIGN_OR_RETURN(bool computation_changed,
-                     RunOnComputation(computation, evaluator.get(),
-                                      is_foldable_computation));
-    changed |= computation_changed;
+    // TODO(b/260601110): Early exit the computation if all callers are already
+    // constant folded.
+    std::vector<HloComputation*> computation_versions;
+    computation_versions.push_back(computation);
+    ABSL_ASSIGN_OR_RETURN(bool did_specialize,
+                     SpecializeCalls(computation, specialization_cache_,
+                                     computation_versions));
+    changed |= did_specialize;
+
+    for (HloComputation* computation_version : computation_versions) {
+      ABSL_ASSIGN_OR_RETURN(bool version_changed,
+                       RunOnComputation(computation_version, evaluator.get(),
+                                        is_foldable_computation));
+      changed |= version_changed;
+    }
   }
   return changed;
 }

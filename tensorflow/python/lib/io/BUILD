@@ -41,7 +41,6 @@ tf_python_pybind_extension(
         "_pywrap_file_io.pyi",
     ],
     deps = [
-        "//tensorflow/core:framework_headers_lib",
         "//tensorflow/core:lib",
         "//tensorflow/core:lib_proto_parsing",
         "//tensorflow/core:portable_gif_internal",
@@ -83,9 +82,9 @@ py_library(
     name = "file_io",
     srcs = ["file_io.py"],
     strict_deps = True,
+    type_checking = False,
     # copybara:uncomment_begin(google-only)
     # visibility = [
-    # "//learning/serving/servables/wiz/lora:__subpackages__",
     # "//third_party/cloud_tpu/convergence_tools:__subpackages__",
     # "//third_party/py/tf_slim:__subpackages__",
     # "//tensorflow:__subpackages__",
@@ -110,6 +109,7 @@ py_library(
     name = "tf_record",
     srcs = ["tf_record.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = [
         "//tensorflow:__subpackages__",
         "//tensorflow:internal",
@@ -127,6 +127,7 @@ py_library(
     name = "python_io",
     srcs = ["python_io.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = [
         "//tensorflow:__subpackages__",
         "//tensorflow:internal",

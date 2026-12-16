@@ -48,6 +48,13 @@ class KernelArgPackingRelocation {
   static absl::StatusOr<KernelArgPackingRelocation> FromProto(
       const KernelArgPackingRelocationProto& proto);
 
+  friend bool operator==(const KernelArgPackingRelocation&,
+                         const KernelArgPackingRelocation&) = default;
+  template <typename H>
+  friend H AbslHashValue(H h, const KernelArgPackingRelocation& r) {
+    return H::combine(std::move(h), r.kind_, r.argument_index_);
+  }
+
  private:
   Kind kind_;
   int argument_index_;
@@ -94,6 +101,13 @@ class KernelArgPackingSpec {
 
   static absl::StatusOr<KernelArgPackingSpec> FromProto(
       const KernelArgPackingSpecProto& proto);
+
+  friend bool operator==(const KernelArgPackingSpec&,
+                         const KernelArgPackingSpec&) = default;
+  template <typename H>
+  friend H AbslHashValue(H h, const KernelArgPackingSpec& s) {
+    return H::combine(std::move(h), s.constant_, s.relocation_);
+  }
 
  private:
   KernelArgPackingSpec(std::vector<char> constant,
@@ -202,6 +216,13 @@ class KernelArgsPackingSpec {
 
   static absl::StatusOr<KernelArgsPackingSpec> FromProto(
       const KernelArgsPackingSpecProto& proto);
+
+  friend bool operator==(const KernelArgsPackingSpec&,
+                         const KernelArgsPackingSpec&) = default;
+  template <typename H>
+  friend H AbslHashValue(H h, const KernelArgsPackingSpec& s) {
+    return H::combine(std::move(h), s.kernel_arguments_);
+  }
 
  private:
   std::vector<KernelArgPackingSpec> kernel_arguments_;

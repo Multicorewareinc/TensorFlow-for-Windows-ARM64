@@ -31,6 +31,7 @@ limitations under the License.
 #include "third_party/gpus/cuda/include/cuda.h"
 #include "xla/stream_executor/activate_context.h"
 #include "xla/stream_executor/cuda/cuda_status.h"
+#include "xla/stream_executor/event.h"
 #include "xla/stream_executor/kernel_args.h"
 #include "xla/stream_executor/kernel_metadata.h"
 #include "xla/stream_executor/launch_dim.h"
@@ -101,26 +102,58 @@ absl::Status CudaKernel::UpdateMaxDynamicSharedMemoryBytes(
   return absl::OkStatus();
 }
 
+absl::Status CudaKernel::UpdateNonPortableClusterSize(
+    const std::optional<ClusterDim>& cluster_dims) const {
+  if (!cluster_dims.has_value() ||
+      cluster_dims->x * cluster_dims->y * cluster_dims->z <= 8 ||
+      non_portable_cluster_size_allowed_.load(std::memory_order_relaxed)) {
+    return absl::OkStatus();
+  }
+
+  std::unique_ptr<ActivateContext> activation = executor_->Activate();
+  ABSL_RETURN_IF_ERROR(cuda::ToStatus(
+      cuFuncSetAttribute(gpu_function_,
+                         CU_FUNC_ATTRIBUTE_NON_PORTABLE_CLUSTER_SIZE_ALLOWED,
+                         1),
+      absl::StrFormat(
+          "Failed to set CU_FUNC_ATTRIBUTE_NON_PORTABLE_CLUSTER_SIZE_ALLOWED "
+          "on kernel %s",
+          name())));
+  non_portable_cluster_size_allowed_.store(true, std::memory_order_relaxed);
+  return absl::OkStatus();
+}
+
 absl::Status CudaKernel::Launch(const ThreadDim& thread_dims,
                                 const BlockDim& block_dims,
                                 const std::optional<ClusterDim>& cluster_dims,
                                 Stream* stream, const KernelArgs& args) {
+  return LaunchWithCompletionEvent(thread_dims, block_dims, cluster_dims,
+                                   stream, args, nullptr);
+}
+
+absl::Status CudaKernel::LaunchWithCompletionEvent(
+    const ThreadDim& thread_dims, const BlockDim& block_dims,
+    const std::optional<ClusterDim>& cluster_dims, Stream* stream,
+    const KernelArgs& args, Event* launch_completion_event) {
   TraceMe trace([] { return TraceMeEncode("CudaKernel::Launch", {}); },
                 /*level=*/TraceMeLevel::kVerbose);
 
   CUfunction function = gpu_function();
 
   // Launch kernels with packed arguments.
-  auto launch =
-      [this, stream, &cluster_dims, &thread_dims, &block_dims,
-       function](const KernelArgsPackedArrayBase& packed) -> absl::Status {
+  auto launch = [this, stream, &cluster_dims, &thread_dims, &block_dims,
+                 function, launch_completion_event](
+                    const KernelArgsPackedArrayBase& packed) -> absl::Status {
     TraceMe trace([] { return TraceMeEncode("CudaKernel::Launch/launch", {}); },
                   /*level=*/TraceMeLevel::kVerbose);
 
     int32_t expected_number_of_arguments =
         Arity() + (packed.number_of_shared_bytes() > 0);
 
-    CHECK_EQ(expected_number_of_arguments, packed.number_of_arguments())
+    // Kernels loaded without a typed signature (e.g. FFI registered kernels)
+    // report arity 0, so their argument count can't be checked here.
+    CHECK(Arity() == 0 ||
+          expected_number_of_arguments == packed.number_of_arguments())
         << "Kernel " << name() << " has " << packed.number_of_arguments()
         << " arguments, but expected " << expected_number_of_arguments
         << "; arity=" << Arity()
@@ -130,10 +163,11 @@ absl::Status CudaKernel::Launch(const ThreadDim& thread_dims,
 
     ABSL_RETURN_IF_ERROR(
         UpdateMaxDynamicSharedMemoryBytes(packed.number_of_shared_bytes()));
+    ABSL_RETURN_IF_ERROR(UpdateNonPortableClusterSize(cluster_dims));
 
-    return stream->LaunchKernel(thread_dims, block_dims, cluster_dims, function,
-                                name(), params, packed.number_of_shared_bytes(),
-                                use_pdl());
+    return stream->LaunchKernelWithCompletionEvent(
+        thread_dims, block_dims, cluster_dims, function, name(), params,
+        packed.number_of_shared_bytes(), use_pdl(), launch_completion_event);
   };
 
   // If arguments are already packed we can just launch the kernel.

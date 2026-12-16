@@ -1,11 +1,12 @@
 load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
-load("@local_config_rocm//rocm:build_defs.bzl", "if_rocm_is_configured")
+load("@local_config_cuda//cuda:build_defs.bzl", "if_cuda")
+load("@local_config_rocm//rocm:build_defs.bzl", "if_rocm", "if_rocm_is_configured")
 load("//xla:xla.default.bzl", "xla_cc_test")
-load("//xla/stream_executor:build_defs.bzl", "if_cuda_or_rocm_is_configured", "stream_executor_build_defs_bzl_deps", "stream_executor_friends", "stream_executor_internal")
+load("//xla/stream_executor:build_defs.bzl", "if_cuda_or_rocm", "stream_executor_build_defs_bzl_deps", "stream_executor_friends", "stream_executor_internal")
 load("//xla/tsl:tsl.bzl", "if_google", "if_oss", "internal_visibility")
+load("//xla/tsl:tsl.default.bzl", "get_compatible_with_portable")
 load("//xla/tsl/platform:build_config.bzl", "tf_proto_library")
 load("//xla/tsl/platform:rules_cc.bzl", "cc_library")
-load("//xla/tsl/platform/default:cuda_build_defs.bzl", "if_cuda_is_configured")
 
 package(
     # copybara:uncomment default_applicable_licenses = ["//tensorflow:license"],
@@ -29,12 +30,7 @@ package_group(
 bzl_library(
     name = "build_defs_bzl",
     srcs = ["build_defs.bzl"],
-    deps = [
-        "//xla/tsl/platform:rules_cc_bzl",
-        "//xla/tsl/platform/default:cuda_build_defs_bzl",
-        "@local_config_cuda//cuda:build_defs_bzl",
-        "@rules_ml_toolchain//py/rules_pywrap:pywrap_bzl",
-    ] + stream_executor_build_defs_bzl_deps(),
+    deps = stream_executor_build_defs_bzl_deps(),
 )
 
 #===--------------------------------------------------------------------------------------------===#
@@ -55,6 +51,25 @@ tf_proto_library(
 cc_library(
     name = "activate_context",
     hdrs = ["activate_context.h"],
+)
+
+cc_library(
+    name = "gpu_device_info_for_tests",
+    # This is *not* a test library because it is used in a cc_binary which is used for testing but
+    # test_only libraries are not allowed in cc_binaries.
+    testonly = 0,
+    srcs = ["gpu_device_info_for_tests.cc"],
+    hdrs = ["gpu_device_info_for_tests.h"],
+    compatible_with = get_compatible_with_portable(),
+    local_defines = if_rocm_is_configured(["TENSORFLOW_USE_ROCM=1"]),
+    deps = [
+        ":device_description",
+        ":semantic_version",
+        "//xla:xla_data_proto_cc",
+        "//xla/stream_executor/cuda:cuda_compute_capability",
+        "//xla/stream_executor/gpu:core_info",
+        "//xla/stream_executor/rocm:rocm_compute_capability",
+    ],
 )
 
 cc_library(
@@ -310,7 +325,6 @@ cc_library(
         "//xla/hlo/testlib:test",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
-        "@com_google_absl//absl/types:span",
     ],
 )
 
@@ -365,10 +379,12 @@ cc_library(
         ":device_address_allocator",
         ":memory_allocation",
         ":memory_reservation",
+        ":memory_space",
         ":platform",
         ":stream",
         ":stream_executor_h",
         "//xla/service:device_assignment",
+        "//xla/stream_executor/gpu:locality_domain_memory",
         "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/container:btree",
         "@com_google_absl//absl/container:flat_hash_map",
@@ -394,14 +410,17 @@ xla_cc_test(
         ":device_address_vmm_allocator",
         ":memory_allocation",
         ":memory_reservation",
+        ":memory_space",
         ":mock_platform",
         ":mock_stream",
         ":mock_stream_executor",
         ":platform",
         ":stream_executor_h",
+        "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_matchers",
         "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/synchronization",
         "@com_google_absl//absl/types:span",
         "@com_google_googletest//:gtest_main",
     ],
@@ -415,6 +434,7 @@ cc_library(
     srcs = ["device_address_vmm_allocator_factory_stub.cc"],
     tags = ["manual"],
     deps = [
+        ":device_address_allocator",
         ":device_address_vmm_allocator",
         ":platform",
         ":stream",
@@ -434,6 +454,7 @@ cc_library(
         "manual",
     ],
     deps = [
+        ":device_address_allocator",
         ":device_address_vmm_allocator",
         ":platform",
         ":stream",
@@ -454,6 +475,7 @@ cc_library(
         "rocm-only",
     ],
     deps = [
+        ":device_address_allocator",
         ":device_address_vmm_allocator",
         ":platform",
         ":stream",
@@ -469,12 +491,12 @@ cc_library(
     name = "device_address_vmm_allocator_factory",
     deps = [
         ":device_address_vmm_allocator",
-    ] + if_cuda_or_rocm_is_configured(
+    ] + if_cuda_or_rocm(
         [],
         [":device_address_vmm_allocator_factory_stub"],
-    ) + if_rocm_is_configured(
+    ) + if_rocm(
         [":device_address_vmm_allocator_factory_rocm"],
-    ) + if_cuda_is_configured(
+    ) + if_cuda(
         [":device_address_vmm_allocator_factory_cuda"],
     ),
 )
@@ -485,7 +507,7 @@ cc_library(
     hdrs = ["launch_dim.h"],
     visibility = internal_visibility([
         ":friends",
-        "//xla/backends/gpu/libraries/native_custom_call_thunks:handler_allowlist",
+        "//xla:native_custom_call_handler_allowlist",
     ]),
     deps = [
         ":launch_dim_proto_cc",
@@ -701,6 +723,7 @@ cc_library(
         ":kernel_spec",
         ":memory_allocation",
         ":memory_allocator",
+        ":memory_reservation",
         ":memory_space",
         ":module_spec",
         ":platform",
@@ -716,7 +739,6 @@ cc_library(
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/synchronization",
-        "@com_google_absl//absl/types:span",
         "@tsl//tsl/platform:platform_port",
     ],
 )
@@ -874,7 +896,7 @@ cc_library(
     hdrs = ["kernel_spec.h"],
     visibility = internal_visibility([
         ":friends",
-        "//xla/backends/gpu/libraries/native_custom_call_thunks:handler_allowlist",
+        "//xla:native_custom_call_handler_allowlist",
     ]),
     deps = [
         ":kernel",
@@ -976,6 +998,7 @@ cc_library(
     name = "kernel",
     hdrs = ["kernel.h"],
     deps = [
+        ":event",
         ":kernel_args",
         ":kernel_metadata",
         ":launch_dim",
@@ -1027,7 +1050,6 @@ cc_library(
     srcs = ["semantic_version.cc"],
     hdrs = ["semantic_version.h"],
     deps = [
-        "//xla/tsl/platform:statusor",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_macros",
         "@com_google_absl//absl/status:statusor",
@@ -1093,7 +1115,7 @@ cc_library(
     name = "command_buffer",
     srcs = ["command_buffer.cc"],
     hdrs = ["command_buffer.h"],
-    visibility = [":internal"],
+    visibility = internal_visibility([":internal"]),
     deps = [
         ":bit_pattern",
         ":device_address",
@@ -1143,11 +1165,10 @@ cc_library(
         ":platform",
         ":stream_executor_h",
         "//xla/tsl/util:env_var",
-        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/base",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status:statusor",
-        "@com_google_absl//absl/synchronization",
     ],
 )
 
@@ -1308,7 +1329,6 @@ cc_library(
         "@com_google_absl//absl/functional:function_ref",
         "@com_google_absl//absl/functional:overload",
         "@com_google_absl//absl/log:check",
-        "@com_google_absl//absl/meta:type_traits",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/types:span",
     ],
@@ -1340,14 +1360,15 @@ xla_cc_test(
     name = "stream_executor_test",
     srcs = ["stream_executor_test.cc"],
     deps = [
+        ":device_description",
         ":platform",
         ":platform_manager",
         ":stream_executor_h",
         "//xla/stream_executor/host:host_platform",
-        "//xla/tsl/platform:statusor",
+        "//xla/tsl/platform:env",
         "//xla/tsl/platform:test",
+        "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_macros",
-        "@com_google_absl//absl/status:status_matchers",
         "@com_google_absl//absl/status:statusor",
         "@com_google_googletest//:gtest_main",
     ],
@@ -1366,7 +1387,6 @@ xla_cc_test(
         "//xla/tsl/platform:statusor",
         "//xla/tsl/platform:test",
         "@com_google_absl//absl/log:check",
-        "@com_google_absl//absl/status:status_matchers",
         "@com_google_googletest//:gtest_main",
     ],
 )
@@ -1437,7 +1457,6 @@ xla_cc_test(
         "//xla/tsl/platform:statusor",
         "//xla/tsl/platform:test",
         "@com_google_absl//absl/status",
-        "@com_google_absl//absl/status:status_matchers",
         "@com_google_googletest//:gtest_main",
     ],
 )

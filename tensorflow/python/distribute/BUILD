@@ -14,7 +14,6 @@
 # ==============================================================================
 
 load("@xla//third_party/rules_python/python:py_library.bzl", "py_library")
-load("//tensorflow:pytype.default.bzl", "pytype_strict_library")
 load("//tensorflow:tensorflow.bzl", "py_test")
 load("//tensorflow:tensorflow.default.bzl", "cuda_py_strict_test", "tf_py_strict_test")
 load("//tensorflow/core/platform:distribute.bzl", "distribute_py_strict_test")
@@ -31,6 +30,7 @@ package(
 py_library(
     name = "distribute_test_lib_pip",
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":combinations",
         ":multi_worker_test_base",
@@ -47,6 +47,7 @@ py_library(
     name = "cross_device_ops",
     srcs = ["cross_device_ops.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":collective_util",
         ":cross_device_utils",
@@ -77,9 +78,10 @@ py_library(
     ],
 )
 
-pytype_strict_library(
+py_library(
     name = "cross_device_utils",
     srcs = ["cross_device_utils.py"],
+    type_checking = True,
     deps = [
         ":collective_util",
         ":values",
@@ -104,6 +106,7 @@ py_library(
     name = "device_util",
     srcs = ["device_util.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         "//tensorflow/python/eager:context",
         "//tensorflow/python/framework:config",
@@ -133,7 +136,9 @@ py_library(
     name = "distribute",
     srcs = ["__init__.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
+        ":auto_strategy",
         ":cross_device_ops",
         ":distribute_lib",
         ":merge_call_interim",
@@ -156,6 +161,7 @@ py_library(
         "distribute_lib.py",
     ],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":collective_util",
         ":device_util",
@@ -201,6 +207,7 @@ py_test(
     size = "small",
     srcs = ["distribute_lib_test.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":combinations",
         ":distribute_lib",
@@ -230,6 +237,7 @@ py_library(
         "distribute_config.py",
     ],
     strict_deps = True,
+    type_checking = False,
     deps = [],
 )
 
@@ -239,6 +247,7 @@ py_library(
         "distribute_coordinator.py",
     ],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":distribute_coordinator_context",
         ":multi_worker_util",
@@ -259,6 +268,7 @@ py_test(
     tags = [
         "notsan",  # TODO(b/220133218)
     ],
+    type_checking = False,
     deps = [
         ":distribute_coordinator",
         ":distribute_coordinator_context",
@@ -285,6 +295,7 @@ py_library(
         "distribute_coordinator_context.py",
     ],
     strict_deps = True,
+    type_checking = False,
     deps = [],
 )
 
@@ -292,6 +303,7 @@ py_library(
     name = "mirrored_run",
     srcs = ["mirrored_run.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":distribute_lib",
         ":distribute_utils",
@@ -315,6 +327,7 @@ py_library(
     name = "distribute_utils",
     srcs = ["distribute_utils.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":distribute_lib",
         ":reduce_util",
@@ -339,6 +352,7 @@ py_library(
     name = "tpu_util",
     srcs = ["tpu_util.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":packed_distributed_variable",
         "//tensorflow/python/eager:context",
@@ -350,10 +364,23 @@ py_library(
     ],
 )
 
+distribute_py_strict_test(
+    name = "tpu_util_test",
+    srcs = ["tpu_util_test.py"],
+    deps = [
+        ":tpu_util",
+        "//tensorflow/python/eager:test",
+        "//tensorflow/python/framework:ops",
+        "//tensorflow/python/ops:control_flow_ops",
+        "//tensorflow/python/tpu:tpu_replication",
+    ],
+)
+
 py_library(
     name = "mirrored_strategy",
     srcs = ["mirrored_strategy.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":collective_util",
         ":cross_device_ops",
@@ -393,6 +420,7 @@ py_library(
     name = "parameter_server_strategy",
     srcs = ["parameter_server_strategy.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         ":cross_device_ops",
@@ -426,6 +454,7 @@ py_library(
     name = "central_storage_strategy",
     srcs = ["central_storage_strategy.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         ":device_util",
@@ -439,6 +468,7 @@ py_library(
     name = "one_device_strategy",
     srcs = ["one_device_strategy.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         ":device_util",
@@ -462,6 +492,7 @@ py_library(
     name = "collective_all_reduce_strategy",
     srcs = ["collective_all_reduce_strategy.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         ":collective_util",
@@ -502,6 +533,7 @@ py_library(
         "multi_worker_util.py",
     ],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":distribute_coordinator_context",
         "//tensorflow/core:protos_all_py",
@@ -543,6 +575,7 @@ py_library(
     name = "numpy_dataset",
     srcs = ["numpy_dataset.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         "//tensorflow/python/data/ops:dataset_ops",
         "//tensorflow/python/eager:context",
@@ -561,6 +594,7 @@ py_test(
     size = "small",
     srcs = ["numpy_dataset_test.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":numpy_dataset",
         "//tensorflow/python/eager:test",
@@ -574,6 +608,7 @@ py_library(
     name = "input_lib",
     srcs = ["input_lib.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":device_util",
         ":distribute_lib",
@@ -617,6 +652,7 @@ py_library(
     name = "input_ops",
     srcs = ["input_ops.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         "//tensorflow/python/data/experimental/ops:distribute",
         "//tensorflow/python/data/ops:dataset_ops",
@@ -652,6 +688,7 @@ py_test(
     name = "multi_worker_util_test",
     srcs = ["multi_worker_util_test.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":multi_worker_util",
         "//tensorflow/core:protos_all_py",
@@ -688,6 +725,7 @@ py_library(
     name = "tpu_strategy",
     srcs = ["tpu_strategy.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         ":cross_device_ops",
@@ -866,6 +904,7 @@ py_library(
     name = "reduce_util",
     srcs = ["reduce_util.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         "//tensorflow/python/ops:variable_scope",
         "//tensorflow/python/util:tf_export",
@@ -876,6 +915,7 @@ py_library(
     name = "collective_util",
     srcs = ["collective_util.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         "//tensorflow/python/util:deprecation",
         "//tensorflow/python/util:tf_export",
@@ -895,12 +935,14 @@ py_library(
     name = "shared_variable_creator",
     srcs = ["shared_variable_creator.py"],
     strict_deps = True,
+    type_checking = False,
 )
 
 py_test(
     name = "shared_variable_creator_test",
     srcs = ["shared_variable_creator_test.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":shared_variable_creator",
         "//tensorflow/python/eager:test",
@@ -914,6 +956,7 @@ py_library(
     name = "summary_op_util",
     srcs = ["summary_op_util.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":distribute_lib",
         "//tensorflow/python/framework:tensor",
@@ -925,6 +968,7 @@ py_library(
     name = "packed_distributed_variable",
     srcs = ["packed_distributed_variable.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":device_util",
         "//tensorflow/python/eager:context",
@@ -939,6 +983,7 @@ py_library(
     name = "values",
     srcs = ["values.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":device_util",
         ":distribute_lib",
@@ -976,6 +1021,7 @@ py_library(
     name = "values_v2",
     srcs = ["values_v2.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":device_util",
         ":tpu_util",
@@ -1017,6 +1063,7 @@ py_library(
     name = "ps_values",
     srcs = ["ps_values.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":distribute_lib",
         ":distribute_utils",
@@ -1044,6 +1091,7 @@ py_library(
     name = "values_util",
     srcs = ["values_util.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":distribute_lib",
         ":reduce_util",
@@ -1063,6 +1111,7 @@ py_library(
     name = "tpu_values",
     srcs = ["tpu_values.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         ":packed_distributed_variable",
@@ -1083,6 +1132,7 @@ py_library(
     name = "tpu_replicated_variable",
     srcs = ["tpu_replicated_variable.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":tpu_util",
         "//tensorflow/python/compiler/xla/experimental:xla_sharding",
@@ -1120,6 +1170,7 @@ py_library(
     name = "combinations",
     srcs = ["combinations.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = [
         "//tensorflow:internal",
         "//tensorflow_models:__subpackages__",
@@ -1166,6 +1217,7 @@ py_library(
     name = "strategy_combinations",
     srcs = ["strategy_combinations.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = [
         "//tensorflow:internal",
         "//tensorflow_models:__subpackages__",
@@ -1231,6 +1283,7 @@ py_library(
     name = "multi_worker_test_base",
     srcs = ["multi_worker_test_base.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         ":distribute_coordinator",
@@ -1262,6 +1315,7 @@ tf_py_strict_test(
     exec_properties = select({
         # copybara:uncomment_begin(google-only)
         # "@bazel_tools//tools/cpp:asan_build": {"mem": "16g"},
+        # "//tools/cpp:msan_build": {"mem": "16g"},
         # copybara:uncomment_end
         "//conditions:default": None,
     }),
@@ -1485,6 +1539,7 @@ py_library(
     name = "sharded_variable",
     srcs = ["sharded_variable.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         "//tensorflow/python/framework:composite_tensor",
         "//tensorflow/python/framework:constant_op",
@@ -1562,6 +1617,7 @@ py_library(
     name = "strategy_test_lib",
     srcs = ["strategy_test_lib.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":collective_all_reduce_strategy",
         ":distribute_lib",
@@ -1935,6 +1991,7 @@ py_library(
     name = "single_loss_example",
     srcs = ["single_loss_example.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":step_fn",
         ":strategy_test_lib",
@@ -1951,6 +2008,7 @@ py_library(
     name = "step_fn",
     srcs = ["step_fn.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         "//tensorflow/python/eager:backprop",
@@ -2285,6 +2343,7 @@ py_library(
     tags = [
         "no_oss",  # b/241013307 disable flaky under docker
     ],
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         ":multi_process_lib",
@@ -2305,6 +2364,7 @@ py_library(
     name = "multi_process_lib",
     srcs = ["multi_process_lib.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         "//tensorflow/python/eager:test",
         "@absl_py//absl:app",
@@ -2319,6 +2379,7 @@ py_test(
     tags = [
         "nomac",  #TODO(b/145922293): It would cause a Python segfault on macos
     ],
+    type_checking = False,
     deps = [
         ":device_util",
         ":packed_distributed_variable",
@@ -2361,6 +2422,7 @@ py_test(
     name = "multi_process_runner_no_init_test",
     srcs = ["multi_process_runner_no_init_test.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":multi_process_runner",
         ":multi_worker_test_base",
@@ -2472,6 +2534,7 @@ py_library(
     name = "test_util",
     srcs = ["test_util.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":collective_all_reduce_strategy",
         ":multi_process_runner",
@@ -2512,9 +2575,10 @@ distribute_py_strict_test(
     ],
 )
 
-pytype_strict_library(
+py_library(
     name = "parameter_server_strategy_v2",
     srcs = ["parameter_server_strategy_v2.py"],
+    type_checking = True,
     visibility = ["//tensorflow:internal"],
     deps = [
         ":cross_device_ops",
@@ -2676,9 +2740,10 @@ tpu_py_strict_test(
     ],
 )
 
-pytype_strict_library(
+py_library(
     name = "input_util",
     srcs = ["input_util.py"],
+    type_checking = True,
     deps = [
         ":input_lib",
         "//tensorflow/python:tf2",
@@ -2686,10 +2751,20 @@ pytype_strict_library(
     ],
 )
 
-pytype_strict_library(
+py_library(
     name = "load_context",
     srcs = ["load_context.py"],
+    type_checking = True,
     deps = ["//tensorflow/python/util:tf_export"],
+)
+
+tf_py_strict_test(
+    name = "load_context_test",
+    srcs = ["load_context_test.py"],
+    deps = [
+        ":load_context",
+        "//tensorflow/python/eager:test",
+    ],
 )
 
 py_library(
@@ -2698,6 +2773,7 @@ py_library(
         "merge_call_interim.py",
     ],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":distribute_lib",
         "//tensorflow/python/util:tf_export",
@@ -2718,5 +2794,46 @@ cuda_py_strict_test(
         "//tensorflow/python/ops:variable_scope",
         "//tensorflow/python/ops:variables",
         "//tensorflow/python/platform:client_testlib",
+    ],
+)
+
+py_library(
+    name = "auto_strategy",
+    srcs = ["auto_strategy.py"],
+    strict_deps = True,
+    type_checking = False,
+    deps = [
+        ":collective_all_reduce_strategy",
+        ":distribute_lib",
+        ":mirrored_strategy",
+        ":one_device_strategy",
+        ":tpu_strategy",
+        "//tensorflow/python/distribute/cluster_resolver:tpu_cluster_resolver_py",
+        "//tensorflow/python/eager:remote",
+        "//tensorflow/python/framework:config",
+        "//tensorflow/python/framework:errors",
+        "//tensorflow/python/platform:tf_logging",
+        "//tensorflow/python/tpu:tpu_strategy_util",
+        "//tensorflow/python/util:tf_export",
+    ],
+)
+
+tf_py_strict_test(
+    name = "auto_strategy_test",
+    srcs = ["auto_strategy_test.py"],
+    deps = [
+        ":auto_strategy",
+        ":collective_all_reduce_strategy",
+        ":mirrored_strategy",
+        ":multi_process_runner",
+        ":multi_worker_test_base",
+        ":one_device_strategy",
+        ":tpu_strategy",
+        "//tensorflow/python/distribute/cluster_resolver:tpu_cluster_resolver_py",
+        "//tensorflow/python/eager:remote",
+        "//tensorflow/python/framework:config",
+        "//tensorflow/python/framework:errors",
+        "//tensorflow/python/platform:client_testlib",
+        "//tensorflow/python/tpu:tpu_strategy_util",
     ],
 )

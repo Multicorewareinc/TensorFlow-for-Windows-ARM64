@@ -16,8 +16,8 @@
 // Note that binary elementwise tests are run with chlo legalization enabled
 // (unlike the rest), since this is the primary use case for such ops and
 // verification of shapes and broadcasts is desired.
-// RUN: tf-opt "-xla-legalize-tf=legalize-chlo=true" -canonicalize %s | FileCheck %s
-// RUN: tf-opt "-xla-legalize-tf=legalize-chlo=false" %s | FileCheck --check-prefix CHLO %s
+// RUN: tf-opt "-xla-legalize-tf=legalize-chlo=true device-type=" -canonicalize %s | FileCheck %s
+// RUN: tf-opt "-xla-legalize-tf=legalize-chlo=false device-type=" %s | FileCheck --check-prefix CHLO %s
 
 //===----------------------------------------------------------------------===//
 // Binary op legalizations.
@@ -134,8 +134,15 @@ func.func @mul(%arg0: tensor<2xi32>) -> tensor<2xi32> {
 }
 
 // CHECK-LABEL: func @real_div
-func.func @real_div(%arg0: tensor<2xi32>) -> tensor<2xi32> {
-  // CHECK-NEXT:  %0 = mhlo.divide %arg0, %arg0 : tensor<2xi32>
+func.func @real_div(%arg0: tensor<2xf32>) -> tensor<2xf32> {
+  // CHECK-NEXT:  %0 = mhlo.divide %arg0, %arg0 : tensor<2xf32>
+  %0 = "tf.RealDiv"(%arg0, %arg0) : (tensor<2xf32>, tensor<2xf32>) -> tensor<2xf32>
+  func.return %0: tensor<2xf32>
+}
+
+// CHECK-LABEL: func @real_div_int
+func.func @real_div_int(%arg0: tensor<2xi32>) -> tensor<2xi32> {
+  // CHECK-NEXT:  %0 = "tf.RealDiv"(%arg0, %arg0) : (tensor<2xi32>, tensor<2xi32>) -> tensor<2xi32>
   %0 = "tf.RealDiv"(%arg0, %arg0) : (tensor<2xi32>, tensor<2xi32>) -> tensor<2xi32>
   func.return %0: tensor<2xi32>
 }

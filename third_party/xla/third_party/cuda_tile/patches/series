@@ -1,2 +1,2 @@
 constructor.patch
-symbol_op_interface.patch
+entry_op_compat.patch

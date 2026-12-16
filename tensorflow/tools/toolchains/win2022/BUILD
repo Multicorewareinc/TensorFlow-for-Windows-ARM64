@@ -13,6 +13,8 @@
 # limitations under the License.
 # ==============================================================================
 
+load("@rules_java//java:defs.bzl", "java_runtime")
+
 licenses(["restricted"])
 
 package(default_visibility = ["//visibility:public"])
@@ -74,6 +76,22 @@ platform(
     },
 )
 
+# RBE platform for ML Actions compiler-stack image.
+platform(
+    name = "windows_ltsc2022_ml_actions",
+    constraint_values = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:windows",
+    ],
+    exec_properties = {
+        "container-image": "docker://us-docker.pkg.dev/ml-oss-artifacts-published/ml-public-container/ml-build-windows@sha256:d9849afa6a7b074be0f3663969020d53099fa082d92e4796828e1bcbdee5bd25",
+        "OSFamily": "Windows",
+        "Pool": "windows-2022-pool",
+        "dockerNetwork": "off",
+        "cache-silo-key": "t20260812",
+    },
+)
+
 # Register a Windows ARM64 platform.
 platform(
     name = "windows_ltsc2022_arm64",
@@ -82,4 +100,19 @@ platform(
         "@platforms//os:windows",
         "@bazel_tools//tools/cpp:clang-cl",
     ],
+)
+
+# Registers the auto-configured clang-cl toolchain (BAZEL_LLVM) for Windows ARM64.
+toolchain(
+    name = "cc-toolchain-arm64_windows-clang-cl",
+    exec_compatible_with = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:windows",
+    ],
+    target_compatible_with = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:windows",
+    ],
+    toolchain = "@local_config_cc//:cc-compiler-arm64_windows-clang-cl",
+    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
 )

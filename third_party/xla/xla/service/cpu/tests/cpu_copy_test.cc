@@ -20,8 +20,6 @@ limitations under the License.
 #include <gtest/gtest.h>
 #include "absl/types/span.h"
 #include "xla/literal.h"
-#include "xla/service/cpu/fusion_wrapper.h"
-#include "xla/service/cpu/target_machine_features_stub.h"
 #include "xla/tests/hlo_test_base.h"
 #include "xla/tsl/platform/statusor.h"
 #include "xla/tsl/platform/test.h"
@@ -29,7 +27,9 @@ limitations under the License.
 namespace xla::cpu {
 namespace {
 
-TEST_F(HloTestBase, SubByteEqualShapeCopy) {
+using CpuCopyTest = HloTestBase;
+
+TEST_F(CpuCopyTest, SubByteEqualShapeCopy) {
   const std::string hlo_text = R"hlo(
 HloModule module
 
@@ -41,12 +41,6 @@ ENTRY entry {
 )hlo";
 
   ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_text));
-  TargetMachineFeaturesStub target_machine_features(
-      [](int64_t size) { return 16; });
-  FusionWrapper fusion_wrapper(/*using_new_fusion_emitter=*/true,
-                               /*use_tiled_emitter=*/true,
-                               &target_machine_features);
-  ASSERT_OK(fusion_wrapper.Run(module.get()));
   ASSERT_OK_AND_ASSIGN(const Literal result, Execute(std::move(module), {},
                                                      /*run_hlo_passes=*/false));
 
@@ -58,7 +52,7 @@ ENTRY entry {
   }
 }
 
-TEST_F(HloTestBase, LayoutChangingSubByteCopy) {
+TEST_F(CpuCopyTest, LayoutChangingSubByteCopy) {
   const std::string hlo_text = R"hlo(
 HloModule module
 
@@ -71,12 +65,6 @@ ENTRY entry {
 )hlo";
 
   ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_text));
-  TargetMachineFeaturesStub target_machine_features(
-      [](int64_t size) { return 16; });
-  FusionWrapper fusion_wrapper(/*using_new_fusion_emitter=*/true,
-                               /*use_tiled_emitter=*/true,
-                               &target_machine_features);
-  ASSERT_OK(fusion_wrapper.Run(module.get()));
   ASSERT_OK_AND_ASSIGN(const Literal result, Execute(std::move(module), {},
                                                      /*run_hlo_passes=*/false));
 

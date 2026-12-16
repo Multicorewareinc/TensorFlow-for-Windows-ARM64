@@ -19,8 +19,10 @@ limitations under the License.
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/str_join.h"
 #include "xla/backends/profiler/gpu/rocm_collector.h"
 #include "xla/backends/profiler/gpu/rocm_tracer.h"
+#include "xla/backends/profiler/gpu/rocm_tracer_options_utils.h"
 #include "xla/backends/profiler/gpu/rocm_tracer_utils.h"
 #include "xla/debug_options_flags.h"
 #include "xla/tsl/platform/env_time.h"
@@ -42,10 +44,11 @@ using tsl::profiler::XSpace;
 // GpuTracer for ROCm GPU.
 class GpuTracer : public profiler::ProfilerInterface {
  public:
-  explicit GpuTracer(RocmTracer* rocm_tracer) : rocm_tracer_(rocm_tracer) {
+  GpuTracer(RocmTracer* rocm_tracer, const ProfileOptions& profile_options)
+      : rocm_tracer_(rocm_tracer), profile_options_(profile_options) {
     LOG(INFO) << "GpuTracer created.";
   }
-  ~GpuTracer() override {}
+  ~GpuTracer() override = default;
 
   // GpuTracer interface:
   absl::Status Start() override;
@@ -56,7 +59,6 @@ class GpuTracer : public profiler::ProfilerInterface {
   absl::Status DoStart();
   absl::Status DoStop();
 
-  RocmTracerOptions GetRocmTracerOptions();
   RocmTraceCollectorOptions GetRocmTraceCollectorOptions(uint32_t num_gpus);
 
   enum State {
@@ -69,14 +71,10 @@ class GpuTracer : public profiler::ProfilerInterface {
   State profiling_state_ = State::kNotStarted;
 
   RocmTracer* rocm_tracer_;
+  ProfileOptions profile_options_;
+  RocmTracerOptionDiagnostics option_diagnostics_;
   std::unique_ptr<RocmTraceCollector> rocm_trace_collector_;
 };
-
-RocmTracerOptions GpuTracer::GetRocmTracerOptions() {
-  RocmTracerOptions options;
-  options.max_annotation_strings = 4 * 1024 * 1024;
-  return options;
-}
 
 RocmTraceCollectorOptions GpuTracer::GetRocmTraceCollectorOptions(
     uint32_t num_gpus) {
@@ -96,26 +94,36 @@ RocmTraceCollectorOptions GpuTracer::GetRocmTraceCollectorOptions(
 
   options.max_callback_api_events = max_events;
   options.max_activity_api_events = max_events;
-  options.max_annotation_strings = max_events;
+  options.max_annotation_strings = 4 * 1024 * 1024;
   return options;
 }
 
 absl::Status GpuTracer::DoStart() {
+  // The flag sets the defaults; a gpu_* key overrides its own limit.
+  RocmTraceCollectorOptions trace_collector_options =
+      GetRocmTraceCollectorOptions(rocm_tracer_->NumGpus());
+  option_diagnostics_ = UpdateRocmTracerOptionsFromProfilerOptions(
+      profile_options_, rocm_tracer_->NumGpus(), trace_collector_options);
+  if (!option_diagnostics_.errors.empty() &&
+      profile_options_.raise_error_on_start_failure()) {
+    AppendOptionDiagnostics(option_diagnostics_, /*space=*/nullptr);
+    return absl::InvalidArgumentError(
+        absl::StrJoin(option_diagnostics_.errors, " "));
+  }
+
   AnnotationStack::Enable(true);
   uint64_t start_gputime_ns = RocmTracer::GetTimestamp();
   uint64_t start_walltime_ns = tsl::EnvTime::NowNanos();
 
-  RocmTracerOptions tracer_options = GetRocmTracerOptions();
-  RocmTraceCollectorOptions trace_collector_options =
-      GetRocmTraceCollectorOptions(rocm_tracer_->NumGpus());
   rocm_trace_collector_ = CreateRocmCollector(
       trace_collector_options, start_walltime_ns, start_gputime_ns);
   rocm_trace_collector_->SetGpuAgents(rocm_tracer_->GpuAgents());
 
-  absl::Status status =
-      rocm_tracer_->Enable(tracer_options, rocm_trace_collector_.get());
+  absl::Status status = rocm_tracer_->Enable(rocm_trace_collector_.get());
   if (!status.ok()) {
     AnnotationStack::Enable(false);
+    // No CollectData() follows a failed Start(), so only the log gets these.
+    AppendOptionDiagnostics(option_diagnostics_, /*space=*/nullptr);
     return status;
   }
   return absl::OkStatus();
@@ -161,6 +169,7 @@ absl::Status GpuTracer::CollectData(XSpace* space) {
       VLOG(3) << "No trace data collected";
       return absl::OkStatus();
     case State::kStoppedOk: {
+      AppendOptionDiagnostics(option_diagnostics_, space);
       if (rocm_trace_collector_) {
         rocm_trace_collector_->SetScopeRangeIdTree(
             rocm_tracer_->annotation_map()->TakeScopeRangeIdTree());
@@ -181,7 +190,7 @@ std::unique_ptr<profiler::ProfilerInterface> CreateGpuTracer(
     return nullptr;
   auto& rocm_tracer = profiler::RocmTracer::GetRocmTracerSingleton();
   if (!rocm_tracer.IsAvailable()) return nullptr;
-  return std::make_unique<profiler::GpuTracer>(&rocm_tracer);
+  return std::make_unique<profiler::GpuTracer>(&rocm_tracer, options);
 }
 
 auto register_rocm_gpu_tracer_factory = [] {

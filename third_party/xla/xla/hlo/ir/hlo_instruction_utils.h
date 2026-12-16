@@ -16,6 +16,7 @@ limitations under the License.
 #ifndef XLA_HLO_IR_HLO_INSTRUCTION_UTILS_H_
 #define XLA_HLO_IR_HLO_INSTRUCTION_UTILS_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -25,12 +26,15 @@ limitations under the License.
 #include "absl/container/flat_hash_set.h"
 #include "absl/functional/function_ref.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/string_view.h"
 #include "absl/types/span.h"
-#include "xla/hlo/ir/hlo_computation.h"
+#include "xla/comparison_util.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_instructions.h"
 #include "xla/hlo/ir/hlo_opcode.h"
+#include "xla/shape.h"
 #include "xla/shape_util.h"
+#include "xla/xla_data.pb.h"
 
 namespace xla {
 namespace hlo_instruction_utils {
@@ -48,12 +52,26 @@ void AddOrUpdateVectorOfPairsAsAttribute(
     HloInstruction* instr, std::string attr_name,
     std::vector<std::pair<int64_t, int64_t>> intervals);
 
+// Removes the specified frontend attributes, then adds or overwrites `updates`.
+// Updates take precedence over removals. Other attributes are unchanged.
+void UpdateFrontendAttributes(
+    HloInstruction* instruction, FrontendAttributes updates,
+    absl::Span<const absl::string_view> attributes_to_remove = {});
+
 // Returns the nesting depth in computations from the top-level computation of
 // `hlo`. i.e. 0 = in the top-level computation, ...
 int32_t NestingDepth(const HloInstruction* hlo);
 
 // Checks if CustomCall TopK instruction is stable. Defaults to true.
 bool IsTopKStable(const HloCustomCallInstruction* inst);
+
+// Sets the is_stable attribute in the backend_config of a CustomCall TopK
+// instruction, preserving any other backend_config attributes.
+void SetTopKStability(HloCustomCallInstruction* inst, bool is_stable);
+
+// Returns the ComparisonOrder of a CustomCall TopK instruction. Defaults to
+// ComparisonOrder::kTotal.
+ComparisonOrder GetTopKOrder(const HloCustomCallInstruction* inst);
 
 namespace async {
 
@@ -76,13 +94,43 @@ inline HloInstructionT* GetHloOperand(HloInstructionT* instr, int64_t i) {
   }
 }
 
+// Checks that `index` (stored innermost-first as a LIFO stack during backward
+// traversal) addresses a valid subshape of `shape`. Guards against unbounded
+// index growth on unverified cyclic while bodies with mismatched tuple depths.
+inline bool IsValidReverseShapeIndex(const Shape& shape,
+                                     const ShapeIndex& index) {
+  const Shape* current = &shape;
+  for (auto it = index.rbegin(); it != index.rend(); ++it) {
+    if (!current->IsTuple() || *it < 0 ||
+        *it >= static_cast<int64_t>(current->tuple_shapes().size())) {
+      return false;
+    }
+    current = &current->tuple_shapes(*it);
+  }
+  return true;
+}
+
+// Controls whether TraceAsyncDataflowImpl crosses kParameter/kWhile loop
+// boundaries after evaluating `is_target`.
+enum class WhileBoundaryPolicy {
+  kTraverse,
+  kStop,
+};
+
+// Traces backward through allowed async intermediaries. `visited` is keyed by
+// `(instr, index)` and never erased on backtrack: every transition depends only
+// on `(instr, index)`, so failed states cannot reach a target along any later
+// path, while distinct tuple slots on the same instruction (such as
+// loop-carried slot shifts) remain independently reachable.
 template <typename HloInstructionT>
 HloInstructionT* TraceAsyncDataflowImpl(
     HloInstructionT* instr,
     absl::FunctionRef<bool(const HloInstruction*)> is_target, ShapeIndex index,
-    absl::flat_hash_set<const HloInstruction*>& visited,
-    std::vector<AsyncTraceStepT<HloInstructionT>>* backward_steps) {
-  if (instr == nullptr || !visited.insert(instr).second) {
+    absl::flat_hash_set<std::pair<const HloInstruction*, ShapeIndex>>& visited,
+    std::vector<AsyncTraceStepT<HloInstructionT>>* backward_steps,
+    WhileBoundaryPolicy while_boundary_policy) {
+  if (instr == nullptr || !IsValidReverseShapeIndex(instr->shape(), index) ||
+      !visited.emplace(instr, index).second) {
     return nullptr;
   }
 
@@ -102,7 +150,6 @@ HloInstructionT* TraceAsyncDataflowImpl(
     if (backward_steps != nullptr) {
       backward_steps->resize(steps_size);
     }
-    visited.erase(instr);
   };
 
   switch (instr->opcode()) {
@@ -110,7 +157,8 @@ HloInstructionT* TraceAsyncDataflowImpl(
       record_step(0);
       index.push_back(instr->tuple_index());
       HloInstructionT* res = TraceAsyncDataflowImpl(
-          GetHloOperand(instr, 0), is_target, index, visited, backward_steps);
+          GetHloOperand(instr, 0), is_target, index, visited, backward_steps,
+          while_boundary_policy);
       if (res != nullptr) {
         return res;
       }
@@ -123,7 +171,8 @@ HloInstructionT* TraceAsyncDataflowImpl(
           instr->operand_count() == 1) {
         record_step(0);
         HloInstructionT* res = TraceAsyncDataflowImpl(
-            GetHloOperand(instr, 0), is_target, index, visited, backward_steps);
+            GetHloOperand(instr, 0), is_target, index, visited, backward_steps,
+            while_boundary_policy);
         if (res != nullptr) {
           return res;
         }
@@ -131,11 +180,17 @@ HloInstructionT* TraceAsyncDataflowImpl(
         return nullptr;
       }
       if (index.empty()) {
-        for (int64_t idx = 0; idx < instr->operand_count(); ++idx) {
+        // An empty ShapeIndex at a kTuple rebuilds an async context tuple
+        // `((operands...), output, sync_state...)`. Visit producer defined
+        // elements 1..n-1 before element 0, which may forward an input operand
+        // shared with a sibling async op.
+        const int64_t n = instr->operand_count();
+        for (int64_t i = 1; i <= n; ++i) {
+          const int64_t idx = i % n;
           record_step(idx);
-          HloInstructionT* res =
-              TraceAsyncDataflowImpl(GetHloOperand(instr, idx), is_target,
-                                     index, visited, backward_steps);
+          HloInstructionT* res = TraceAsyncDataflowImpl(
+              GetHloOperand(instr, idx), is_target, index, visited,
+              backward_steps, while_boundary_policy);
           if (res != nullptr) {
             return res;
           }
@@ -150,9 +205,9 @@ HloInstructionT* TraceAsyncDataflowImpl(
       index.pop_back();
       if (idx >= 0 && idx < instr->operand_count()) {
         record_step(idx);
-        HloInstructionT* res =
-            TraceAsyncDataflowImpl(GetHloOperand(instr, idx), is_target, index,
-                                   visited, backward_steps);
+        HloInstructionT* res = TraceAsyncDataflowImpl(
+            GetHloOperand(instr, idx), is_target, index, visited,
+            backward_steps, while_boundary_policy);
         if (res != nullptr) {
           return res;
         }
@@ -170,7 +225,8 @@ HloInstructionT* TraceAsyncDataflowImpl(
       if (instr->operand_count() > 0) {
         record_step(0);
         HloInstructionT* res = TraceAsyncDataflowImpl(
-            GetHloOperand(instr, 0), is_target, index, visited, backward_steps);
+            GetHloOperand(instr, 0), is_target, index, visited, backward_steps,
+            while_boundary_policy);
         if (res != nullptr) {
           return res;
         }
@@ -179,6 +235,10 @@ HloInstructionT* TraceAsyncDataflowImpl(
       return nullptr;
     }
     case HloOpcode::kParameter: {
+      if (while_boundary_policy == WhileBoundaryPolicy::kStop) {
+        revert_step();
+        return nullptr;
+      }
       auto* comp = instr->parent();
       if (comp != nullptr) {
         auto callers = comp->caller_instructions(HloOpcode::kWhile);
@@ -187,8 +247,8 @@ HloInstructionT* TraceAsyncDataflowImpl(
           if (while_op->while_body() == comp) {
             record_step(0);
             HloInstructionT* res = TraceAsyncDataflowImpl(
-                const_cast<HloInstructionT*>(GetHloOperand(while_op, 0)),
-                is_target, index, visited, backward_steps);
+                GetHloOperand<HloInstructionT>(while_op, 0), is_target, index,
+                visited, backward_steps, while_boundary_policy);
             if (res != nullptr) {
               return res;
             }
@@ -196,9 +256,10 @@ HloInstructionT* TraceAsyncDataflowImpl(
               backward_steps->resize(steps_size);
             }
             if (comp->root_instruction() != nullptr) {
-              HloInstructionT* root_res = TraceAsyncDataflowImpl(
-                  const_cast<HloInstructionT*>(comp->root_instruction()),
-                  is_target, index, visited, backward_steps);
+              HloInstructionT* root_res =
+                  TraceAsyncDataflowImpl<HloInstructionT>(
+                      comp->root_instruction(), is_target, index, visited,
+                      backward_steps, while_boundary_policy);
               if (root_res != nullptr) {
                 return root_res;
               }
@@ -210,12 +271,15 @@ HloInstructionT* TraceAsyncDataflowImpl(
       return nullptr;
     }
     case HloOpcode::kWhile: {
+      if (while_boundary_policy == WhileBoundaryPolicy::kStop) {
+        revert_step();
+        return nullptr;
+      }
       if (instr->while_body() != nullptr &&
           instr->while_body()->root_instruction() != nullptr) {
-        HloInstructionT* root_res =
-            TraceAsyncDataflowImpl(const_cast<HloInstructionT*>(
-                                       instr->while_body()->root_instruction()),
-                                   is_target, index, visited, backward_steps);
+        HloInstructionT* root_res = TraceAsyncDataflowImpl<HloInstructionT>(
+            instr->while_body()->root_instruction(), is_target, index, visited,
+            backward_steps, while_boundary_policy);
         if (root_res != nullptr) {
           return root_res;
         }
@@ -226,8 +290,8 @@ HloInstructionT* TraceAsyncDataflowImpl(
       if (instr->operand_count() > 0) {
         record_step(0);
         HloInstructionT* res = TraceAsyncDataflowImpl(
-            const_cast<HloInstructionT*>(GetHloOperand(instr, 0)), is_target,
-            index, visited, backward_steps);
+            GetHloOperand(instr, 0), is_target, index, visited, backward_steps,
+            while_boundary_policy);
         if (res != nullptr) {
           return res;
         }
@@ -246,20 +310,27 @@ HloInstructionT* TraceAsyncDataflowImpl(
 
 // Traces backward from `instr` through allowed async intermediary
 // instructions (tuples, get-tuple-elements, optimization barriers, copies,
-// allowed async intermediary custom-calls) until `is_target` returns true.
+// allowed async intermediary custom-calls) and across single-caller
+// `kParameter`/`kWhile` loop boundaries (entering `while` body roots and
+// following `while` init operands) until `is_target` returns true.
 //
 // Returns the matched instruction, or nullptr if no path is found.
 // If `backward_steps` is provided, records the sequence of (instruction,
 // operand_index) steps taken from `instr` to the target in backward order.
+// Loop init-operand transitions record `(param, 0)` or `(while, 0)` markers
+// (which `PropagateDataflow` rejects), and `kParameter`/`kWhile` to body-root
+// transitions do not record a step. Use `TraceDataflowPath` when building paths
+// to pass to `PropagateDataflow`.
 template <typename HloInstructionT>
 HloInstructionT* TraceAsyncDataflow(
     HloInstructionT* instr,
     absl::FunctionRef<bool(const HloInstruction*)> is_target,
     std::vector<AsyncTraceStepT<HloInstructionT>>* backward_steps = nullptr) {
   ShapeIndex index;
-  absl::flat_hash_set<const HloInstruction*> visited;
-  return async_detail::TraceAsyncDataflowImpl(instr, is_target, index, visited,
-                                              backward_steps);
+  absl::flat_hash_set<std::pair<const HloInstruction*, ShapeIndex>> visited;
+  return async_detail::TraceAsyncDataflowImpl(
+      instr, is_target, index, visited, backward_steps,
+      async_detail::WhileBoundaryPolicy::kTraverse);
 }
 
 template <typename HloInstructionT>
@@ -300,18 +371,27 @@ const HloInstruction* FindAsyncConsumer(const HloInstruction* instr);
 HloInstruction* FindAsyncDone(HloInstruction* instr);
 const HloInstruction* FindAsyncDone(const HloInstruction* instr);
 
-// Traces backward from `from` through allowed async intermediary instructions
-// (tuples, get-tuple-elements, optimization barriers, copies, allowed async
-// intermediary custom-calls) until matching `is_target`.
+// Traces backward from `from->operand(0)` within the same computation through
+// allowed async intermediary instructions (tuples, get-tuple-elements,
+// optimization barriers, copies, allowed async intermediary custom-calls)
+// without crossing `kParameter`/`kWhile` loop boundaries until matching
+// `is_target`. `is_target` is evaluated before the boundary stop, so a
+// `kParameter` or `kWhile` can still be returned as the matched target itself.
+//
 // Returns the matched instruction and the sequence of forward trace steps from
-// that instruction to `from`, or std::nullopt if no path is found.
+// that instruction to `from`, or std::nullopt if no intra-computation path
+// exists (including when every path crosses a `kParameter`/`kWhile` boundary).
+// Callers rewriting an indirect edge (`from->operand(0) != target`) must check
+// for std::nullopt rather than treating it as a direct edge.
 std::optional<std::pair<HloInstruction*, std::vector<AsyncTraceStep>>>
 TraceDataflowPath(HloInstruction* from,
                   absl::FunctionRef<bool(const HloInstruction*)> is_target);
 
-// Overload of TraceDataflowPath that traces from `from` to a specific `target`.
-// Returns the forward sequence of trace steps to reach `from` from `target`,
-// or std::nullopt if no path is found.
+// Overload of TraceDataflowPath that traces from `from->operand(0)` to a
+// specific `target`. Returns an empty vector when `from->operand(0) == target`,
+// the forward sequence of intermediary steps when reachable within the same
+// computation, or std::nullopt if unreachable without crossing a
+// `kParameter`/`kWhile` boundary.
 std::optional<std::vector<AsyncTraceStep>> TraceDataflowPath(
     HloInstruction* from, HloInstruction* target);
 

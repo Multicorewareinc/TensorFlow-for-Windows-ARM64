@@ -69,6 +69,7 @@ cc_library(
         "//xla/tsl/platform:types",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/strings:string_view",
+        "@tsl//tsl/platform",
         "@tsl//tsl/platform:coding",
         "@tsl//tsl/platform:platform_port",
         "@tsl//tsl/platform:raw_coding",
@@ -176,6 +177,7 @@ cc_library(
     name = "record_reader",
     srcs = ["record_reader.cc"],
     hdrs = ["record_reader.h"],
+    visibility = ["//visibility:public"],
     deps = [
         ":buffered_inputstream",
         ":compression",
@@ -280,6 +282,7 @@ cc_library(
         "//xla/tsl/platform:errors",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/types:span",
         "@tsl//tsl/platform:coding",
     ],
     alwayslink = True,
@@ -299,6 +302,7 @@ cc_library(
         "//xla/tsl/platform:env",
         "//xla/tsl/platform:status",
         "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/strings:string_view",
         "@tsl//tsl/platform:cord",
     ],
 )
@@ -606,6 +610,7 @@ tsl_cc_test(
         "//xla/tsl/platform:errors",
         "//xla/tsl/platform:test",
         "@com_google_absl//absl/status",
+        "@com_google_absl//absl/strings:string_view",
         "@com_google_googletest//:gtest_main",
         "@tsl//tsl/platform:coding",
         "@tsl//tsl/platform:str_util",
@@ -714,6 +719,7 @@ py_test(
     name = "zip_writer_integration_test",
     srcs = ["zip_writer_integration_test.py"],
     data = [":zip_generator"],
+    type_checking = False,
     deps = [
         "@absl_py//absl/testing:absltest",
     ],

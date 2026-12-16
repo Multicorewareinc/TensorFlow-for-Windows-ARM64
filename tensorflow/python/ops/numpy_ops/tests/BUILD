@@ -24,6 +24,7 @@ py_library(
     name = "config",
     srcs = ["config.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         "@absl_py//absl:app",
         "@absl_py//absl/flags",
@@ -34,6 +35,7 @@ py_library(
     name = "test_util",
     srcs = ["test_util.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":config",
         ":extensions",
@@ -56,6 +58,7 @@ py_library(
     name = "np_wrapper",
     srcs = ["np_wrapper.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = [
         "//visibility:public",
     ],
@@ -78,6 +81,7 @@ py_library(
     name = "extensions",
     srcs = ["extensions.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":np_wrapper",
         "//tensorflow:tensorflow_py",
@@ -129,6 +133,7 @@ py_library(
 #         "notap",  # b/294137902
 #         "requires-gpu-nvidia",
 #     ],
+#     type_checking = False,
 #     deps = [
 #         ":extensions",
 #         ":np_wrapper",
@@ -174,6 +179,7 @@ py_library(
 #         "no_pip",
 #         "requires-tpu",
 #     ],
+#     type_checking = False,
 #     deps = [
 #         ":extensions",
 #         ":np_wrapper",
@@ -224,8 +230,9 @@ py_test(
     tags = [
         "gpu",
         "no_pip",
-        "requires-gpu-nvidia",
+        "requires-gpu-sm90",
     ],
+    type_checking = False,
     deps = [
         ":config",
         ":extensions",
@@ -247,6 +254,7 @@ py_test(
 
 py_test(
     name = "np_indexing_test",
+    timeout = "long",
     srcs = ["np_indexing_test.py"],
     args = [
         "--num_generated_cases=90",
@@ -260,6 +268,7 @@ py_test(
         #     "gpu",
         #     "requires-gpu-nvidia",
     ],
+    type_checking = False,
     deps = [
         ":config",
         ":extensions",
@@ -287,16 +296,16 @@ py_test(
     tags = [
         "gpu",
         "no_pip",
-        "requires-gpu-nvidia",
+        "requires-gpu-sm90",
     ],
+    type_checking = False,
     deps = [
         ":config",
         ":np_wrapper",
         ":test_util",
         # copybara:uncomment "//third_party/py/google/protobuf:use_fast_cpp_protos",
         "//third_party/py/numpy",
-        "//tensorflow/python/ops/numpy_ops:np_config",
-        "//tensorflow/python/ops/numpy_ops:numpy",
+        "//tensorflow/python/framework:test_lib",
         "@absl_py//absl/testing:absltest",
         "@absl_py//absl/testing:parameterized",
     ],

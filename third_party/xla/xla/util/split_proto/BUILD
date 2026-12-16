@@ -48,9 +48,9 @@ tf_proto_library(
     name = "human_readable_aot_executable_proto",
     srcs = ["human_readable_aot_executable.proto"],
     deps = [
+        "//xla/backends/gpu/executable:gpu_executable_proto",
         "//xla/pjrt/proto:compile_options_proto",
         "//xla/service/cpu:executable_proto",
-        "//xla/service/gpu:gpu_executable_proto",
     ],
 )
 
@@ -62,6 +62,7 @@ cc_library(
     visibility = internal_visibility([
         "//learning/brain/research/pjrt:__subpackages__",
         "//xla:__subpackages__",
+        "//xla:friends",
     ]),
     deps = [
         ":split_proto_cc",
@@ -74,7 +75,9 @@ cc_library(
         "@com_google_absl//absl/strings:string_view",
         "@com_google_protobuf//:protobuf",
         "@riegeli//riegeli/base:any",
+        "@riegeli//riegeli/base:chain",
         "@riegeli//riegeli/bytes:reader",
+        "@riegeli//riegeli/messages:parse_message",
         "@riegeli//riegeli/records:record_position",
         "@riegeli//riegeli/records:record_reader",
     ],
@@ -86,7 +89,7 @@ xla_cc_test(
     deps = [
         ":split_proto_cc",
         ":split_proto_reader",
-        "//xla/service/gpu:gpu_executable_proto_cc",
+        "//xla/backends/gpu/executable:gpu_executable_proto_cc",
         "//xla/tsl/util/proto:parse_text_proto",
         "//xla/tsl/util/proto:proto_matchers",
         "@com_google_absl//absl/status",
@@ -145,9 +148,9 @@ cc_library(
         ":split_proto_write_record",
         "//xla:sort_json",
         "//xla:xla_proto_cc",
+        "//xla/backends/gpu/executable:gpu_executable_proto_cc",
         "//xla/service:hlo_proto_cc",
         "//xla/service:hlo_proto_util",
-        "//xla/service/gpu:gpu_executable_proto_cc",
         "//xla/tsl/platform:errors",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/status",
@@ -168,8 +171,8 @@ xla_cc_test(
         ":split_proto_reader",
         "//xla:xla_data_proto_cc",
         "//xla:xla_proto_cc",
+        "//xla/backends/gpu/executable:gpu_executable_proto_cc",
         "//xla/service:hlo_proto_cc",
-        "//xla/service/gpu:gpu_executable_proto_cc",
         "//xla/tsl/util/proto:parse_text_proto",
         "//xla/tsl/util/proto:proto_matchers",
         "@com_google_googletest//:gtest_main",
@@ -204,8 +207,8 @@ xla_cc_test(
     deps = [
         ":proto_field_size_utils",
         "//xla:xla_proto_cc",
+        "//xla/backends/gpu/executable:gpu_executable_proto_cc",
         "//xla/service:hlo_proto_cc",
-        "//xla/service/gpu:gpu_executable_proto_cc",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_matchers",
         "@com_google_absl//absl/strings:cord",
@@ -236,8 +239,8 @@ xla_cc_test(
     srcs = ["split_proto_write_record_test.cc"],
     deps = [
         ":split_proto_write_record",
+        "//xla/backends/gpu/executable:gpu_executable_proto_cc",
         "//xla/pjrt/proto:compile_options_proto_cc",
-        "//xla/service/gpu:gpu_executable_proto_cc",
         "//xla/tsl/util/proto:parse_text_proto",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_matchers",

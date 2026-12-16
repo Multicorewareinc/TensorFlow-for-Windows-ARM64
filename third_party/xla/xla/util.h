@@ -52,7 +52,6 @@ limitations under the License.
 #include "xla/packing.h"
 #include "xla/status_macros.h"
 #include "xla/tsl/lib/math/math_util.h"
-#include "xla/tsl/platform/errors.h"  // IWYU pragma: keep
 #include "xla/tsl/platform/logging.h"
 #include "xla/tsl/util/safe_reinterpret_cast.h"
 #include "xla/types.h"
@@ -345,8 +344,7 @@ XLA_ERROR_WITH_STRFORMAT_AND_BACKTRACE(Unknown);
 #define XLA_ERROR_WITH_STRCAT_AND_BACKTRACE_PREFIX(error_type) \
   template <typename... Args>                                  \
   struct error_type##StrCat {                                  \
-    absl::Status status;                                       \
-    /* NOLINTNEXTLINE(google-explicit-constructor) */
+    absl::Status status;
 #define XLA_ERROR_WITH_STRCAT_AND_BACKTRACE_SUFFIX(error_type)           \
   /* NOLINTNEXTLINE(google-explicit-constructor) */                      \
   operator absl::Status() const { return status; }                       \
@@ -360,8 +358,9 @@ XLA_ERROR_WITH_STRFORMAT_AND_BACKTRACE(Unknown);
 #if defined(PLATFORM_GOOGLE)
 #define XLA_ERROR_WITH_STRCAT_AND_BACKTRACE(error_type)                       \
   XLA_ERROR_WITH_STRCAT_AND_BACKTRACE_PREFIX(error_type)                      \
-  error_type##StrCat(Args&&... concat, absl::SourceLocation loc =             \
-                                           absl::SourceLocation::current())   \
+  explicit error_type##StrCat(                                                \
+      Args&&... concat,                                                       \
+      absl::SourceLocation loc = absl::SourceLocation::current())             \
       : status(                                                               \
             WithLogBacktrace(absl::error_type##Error(                         \
                                  absl::StrCat(std::forward<Args>(concat)...)) \
@@ -370,16 +369,23 @@ XLA_ERROR_WITH_STRFORMAT_AND_BACKTRACE(Unknown);
 #else
 #define XLA_ERROR_WITH_STRCAT_AND_BACKTRACE(error_type)       \
   XLA_ERROR_WITH_STRCAT_AND_BACKTRACE_PREFIX(error_type)      \
-  error_type##StrCat(Args&&... concat)                        \
+  explicit error_type##StrCat(Args&&... concat)               \
       : status(WithLogBacktrace(absl::error_type##Error(      \
             absl::StrCat(std::forward<Args>(concat)...)))) {} \
   XLA_ERROR_WITH_STRCAT_AND_BACKTRACE_SUFFIX(error_type)
 #endif
 
-XLA_ERROR_WITH_STRCAT_AND_BACKTRACE(ResourceExhausted);
-XLA_ERROR_WITH_STRCAT_AND_BACKTRACE(InvalidArgument);
-XLA_ERROR_WITH_STRCAT_AND_BACKTRACE(Unimplemented);
+XLA_ERROR_WITH_STRCAT_AND_BACKTRACE(Aborted);
+XLA_ERROR_WITH_STRCAT_AND_BACKTRACE(Cancelled);
+XLA_ERROR_WITH_STRCAT_AND_BACKTRACE(DeadlineExceeded);
+XLA_ERROR_WITH_STRCAT_AND_BACKTRACE(FailedPrecondition);
 XLA_ERROR_WITH_STRCAT_AND_BACKTRACE(Internal);
+XLA_ERROR_WITH_STRCAT_AND_BACKTRACE(InvalidArgument);
+XLA_ERROR_WITH_STRCAT_AND_BACKTRACE(NotFound);
+XLA_ERROR_WITH_STRCAT_AND_BACKTRACE(ResourceExhausted);
+XLA_ERROR_WITH_STRCAT_AND_BACKTRACE(Unavailable);
+XLA_ERROR_WITH_STRCAT_AND_BACKTRACE(Unimplemented);
+XLA_ERROR_WITH_STRCAT_AND_BACKTRACE(Unknown);
 
 #undef XLA_ERROR_WITH_STRCAT_AND_BACKTRACE
 #undef XLA_ERROR_WITH_STRCAT_AND_BACKTRACE_PREFIX
@@ -459,6 +465,9 @@ std::string RoundTripFpToString(tsl::float8_e5m2fnuz value);
 
 // Returns a string which can losslessly round trip to a float8 E4M3FNUZ.
 std::string RoundTripFpToString(tsl::float8_e4m3fnuz value);
+
+// Returns a string which can losslessly round trip to a float8 E5M3FNU.
+std::string RoundTripFpToString(tsl::float8_e5m3fnu value);
 
 // Returns a string which can losslessly round trip to a float8 E3M4.
 std::string RoundTripFpToString(tsl::float8_e3m4 value);
@@ -685,6 +694,12 @@ auto SignAndMagnitude(T x) {
 }
 
 template <>
+inline auto SignAndMagnitude(tsl::float8_e5m3fnu x) {
+  uint8_t x_bits = Eigen::numext::bit_cast<uint8_t>(x);
+  return std::make_pair(static_cast<uint8_t>(0), x_bits);
+}
+
+template <>
 inline auto SignAndMagnitude(tsl::float8_e8m0fnu x) {
   uint8_t x_bits = Eigen::numext::bit_cast<uint8_t>(x);
   return std::make_pair(static_cast<uint8_t>(0), x_bits);
@@ -702,6 +717,11 @@ template <typename T>
 auto ToSignMagnitude(T input) {
   auto [sign, magnitude] = SignAndMagnitude(input);
   return SignAndMagnitudeToTwosComplement(sign, magnitude);
+}
+
+template <>
+inline auto ToSignMagnitude(tsl::float8_e5m3fnu input) {
+  return Eigen::numext::bit_cast<uint8_t>(input);
 }
 
 template <>

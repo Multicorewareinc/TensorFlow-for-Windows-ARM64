@@ -150,10 +150,10 @@ REQUIRED_PACKAGES = [
     # or final). For example, 'keras-nightly ~= 2.14.0.dev' will be replaced by
     # 'keras >= 2.14.0rc0, < 2.15' on the release branch after the branch cut.
     'keras-nightly >= 3.12.0.dev',
-    'numpy >= 1.26.0',
+    'numpy >= 2.0.0',
     # Starting with 3.15, only MacOS 14 and 15 are supported.
     'h5py >= 3.11.0, < 3.15.0' if sys.version_info.minor <= 13 else 'h5py ~= 3.15.1',
-    'ml_dtypes >= 0.5.1, < 1.0.0',
+    'ml_dtypes >= 0.7.0, < 1.0.0',
 ]
 
 REQUIRED_PACKAGES = [p for p in REQUIRED_PACKAGES if p is not None]
@@ -466,6 +466,7 @@ CLASSIFIERS = [
     'Programming Language :: Python :: 3.11',
     'Programming Language :: Python :: 3.12',
     'Programming Language :: Python :: 3.13',
+    'Programming Language :: Python :: 3.14',
     'Programming Language :: Python :: 3 :: Only',
     'Topic :: Scientific/Engineering',
     'Topic :: Scientific/Engineering :: Mathematics',
@@ -475,10 +476,9 @@ CLASSIFIERS = [
     'Topic :: Software Development :: Libraries :: Python Modules',
 ]
 if cuda_major_version:
-  CLASSIFIERS.extend([
-      f'Environment :: GPU :: NVIDIA CUDA :: {cuda_major_version}',
-      f'Environment :: GPU :: NVIDIA CUDA :: {cuda_major_version} :: {cuda_major_version}.0',
-  ])
+  CLASSIFIERS.append(
+      f'Environment :: GPU :: NVIDIA CUDA :: {cuda_major_version}'
+  )
 
 setup(
     name=project_name,

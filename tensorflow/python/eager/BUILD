@@ -138,6 +138,7 @@ filegroup(
 py_library(
     name = "eager_pip",
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         ":backprop",
@@ -165,6 +166,7 @@ py_library(
     name = "core",
     srcs = ["core.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         "//tensorflow/python:pywrap_tfe",
@@ -177,6 +179,7 @@ py_library(
     name = "cancellation",
     srcs = ["cancellation.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         "//tensorflow/python:pywrap_tfe",
@@ -197,6 +200,7 @@ py_library(
     name = "executor",
     srcs = ["executor.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         "//tensorflow/python:pywrap_tfe",
@@ -208,6 +212,7 @@ py_library(
     srcs = ["context.py"],
     lazy_imports = True,
     strict_deps = True,
+    type_checking = False,
     # copybara:uncomment_begin(google-only)
     # visibility = [
     # "//third_party/py/courier:__subpackages__",
@@ -280,6 +285,7 @@ py_test(
         "no_oss",
         "no_pip",
     ],
+    type_checking = False,
     deps = [
         ":context",
         ":custom_device_testutil",
@@ -373,6 +379,7 @@ py_library(
     srcs = ["monitoring.py"],
     lazy_imports = True,
     strict_deps = True,
+    type_checking = False,
     visibility = ["//visibility:public"],
     deps = [
         "//tensorflow/core:protos_all_py",
@@ -418,6 +425,7 @@ py_test(
         "no_oss",
         "no_pip",
     ],  # TODO(b/219089812)
+    type_checking = False,
     deps = [
         "//tensorflow/core:protos_all_py",
         "//tensorflow/core/function/runtime_client:runtime_client_py",
@@ -440,6 +448,7 @@ py_library(
     name = "tape",
     srcs = ["tape.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         "//tensorflow/python:pywrap_tfe",
@@ -450,6 +459,7 @@ py_library(
     name = "record",
     srcs = ["record.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = ["//tensorflow/python:pywrap_tfe"],
 )
@@ -478,6 +488,7 @@ cuda_py_strict_test(
 cuda_py_strict_test(
     name = "backprop_test",
     srcs = ["backprop_test.py"],
+    shard_count = 4,
     tags = [
         "no_cuda_asan",  # b/173825938
         "no_windows",  #TODO(b/139745667)
@@ -530,7 +541,7 @@ cuda_py_strict_test(
 cuda_py_strict_test(
     name = "forwardprop_test",
     srcs = ["forwardprop_test.py"],
-    shard_count = 5,
+    shard_count = 20,
     deps = [
         ":backprop",
         ":context",
@@ -599,6 +610,7 @@ py_library(
     name = "test",
     srcs = ["test.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         "//tensorflow/python/framework:ops",
@@ -611,6 +623,7 @@ py_library(
     srcs = ["execute.py"],
     lazy_imports = True,
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         ":core",
@@ -628,6 +641,7 @@ py_library(
     name = "graph_only_ops",
     srcs = ["graph_only_ops.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         "//tensorflow/core:protos_all_py",
@@ -655,6 +669,7 @@ py_library(
     name = "framework_for_generated_wrappers",
     deprecation = "Depending on this target can cause build dependency cycles. Depend on the fine-grained sub-targets instead.",
     strict_deps = True,
+    type_checking = False,
     visibility = ["//visibility:public"],
     deps = [
         ":execute",
@@ -668,6 +683,7 @@ py_library(
     name = "function",
     srcs = ["function.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//visibility:public"],
     deps = [
         "//tensorflow/python/eager/polymorphic_function:atomic_function",
@@ -683,6 +699,7 @@ py_library(
     srcs = ["backprop.py"],
     lazy_imports = True,
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         ":backprop_util",
@@ -725,6 +742,7 @@ py_library(
     name = "backprop_util",
     srcs = ["backprop_util.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         "//tensorflow/core:protos_all_py",
@@ -744,6 +762,7 @@ py_library(
     name = "forwardprop",
     srcs = ["forwardprop.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         ":backprop",
@@ -754,6 +773,7 @@ py_library(
         "//tensorflow/python:pywrap_tfe",
         "//tensorflow/python/eager/polymorphic_function:tracing_compilation",
         "//tensorflow/python/framework:ops",
+        "//tensorflow/python/framework:tensor",
         "//tensorflow/python/framework:tensor_shape",
         "//tensorflow/python/ops:array_ops",
         "//tensorflow/python/ops:unconnected_gradients",
@@ -768,6 +788,7 @@ py_library(
     name = "forwardprop_util",
     srcs = ["forwardprop_util.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         "//tensorflow/python:pywrap_tfe",
@@ -778,6 +799,7 @@ py_library(
     name = "benchmarks_test_base",
     srcs = ["benchmarks_test_base.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         ":test",
@@ -976,6 +998,7 @@ py_library(
     name = "imperative_grad",
     srcs = ["imperative_grad.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         "//tensorflow/python:pywrap_tfe",
         "//tensorflow/python/ops:unconnected_gradients",
@@ -996,6 +1019,7 @@ py_library(
     name = "def_function",
     srcs = ["def_function.py"],
     strict_deps = True,
+    type_checking = False,
     # copybara:uncomment_begin(google-only)
     # visibility = ["//tensorflow:internal"],
     # copybara:uncomment_end_and_comment_begin
@@ -1013,6 +1037,7 @@ py_library(
     name = "lift_to_graph",
     srcs = ["lift_to_graph.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         "//tensorflow/python/framework:func_graph",
@@ -1048,6 +1073,7 @@ py_library(
     name = "wrap_function",
     srcs = ["wrap_function.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = [
         "//tensorflow:internal",
         "//third_party/py/orbax/export:__subpackages__",
@@ -1128,6 +1154,7 @@ py_library(
     name = "remote",
     srcs = ["remote.py"],
     strict_deps = True,
+    type_checking = False,
     visibility = ["//tensorflow:internal"],
     deps = [
         ":context",
@@ -1150,12 +1177,12 @@ cuda_py_strict_test(
     srcs = ["remote_test.py"],
     exec_properties = select({
         # copybara:uncomment_begin(google-only)
-        # "//tools/cpp:msan_build": {"mem": "30g"},
+        # "//tools/cpp:msan_build": {"mem": "28g"},
         # copybara:uncomment_end
         "//conditions:default": None,
     }),
     grpc_enabled = True,
-    shard_count = 2,
+    shard_count = 4,
     tags = [
         "no_oss",  # This test launches local server.
         "nofastbuild",  # times out
@@ -1313,6 +1340,7 @@ py_library(
     name = "gradient_input_output_exclusions",
     srcs = ["gradient_input_output_exclusions.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         "//tensorflow:tensorflow_py",
         "//tensorflow/python/autograph/pyct:anno",
@@ -1333,6 +1361,7 @@ py_binary(
     name = "gen_gradient_input_output_exclusions",
     srcs = ["gen_gradient_input_output_exclusions.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [":gradient_input_output_exclusions"],
 )
 
@@ -1351,6 +1380,7 @@ py_test(
     tags = [
         "no_pip",  # No point linking the gen script in the pip package.
     ],
+    type_checking = False,
     deps = [
         ":gradient_input_output_exclusions",
         "//tensorflow/python/lib/io:file_io",

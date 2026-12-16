@@ -52,7 +52,7 @@ using LiveRangeBounds = HloLiveRange::LiveRangeBounds;
 class HloLiveRangeTest : public HloHardwareIndependentTestBase {
  protected:
   HloLiveRangeTest() : module_(CreateNewVerifiedModule()) {}
-  ~HloLiveRangeTest() override {}
+  ~HloLiveRangeTest() override = default;
 
   void Analyze(const HloSchedule& schedule) {
     alias_analysis_ =
@@ -1202,5 +1202,572 @@ ENTRY entry {
   EXPECT_FALSE(root_buffers.empty());
   EXPECT_TRUE(HloLiveRange::BufferLivesOut(*root_buffers[0], *aa, entry));
 }
+
+TEST_F(HloLiveRangeTest, AsyncInnerBufferStartExtendedToOuterStart) {
+  const std::string hlo_string = R"hlo(
+  HloModule AsyncInnerBufferStart, is_scheduled=true
+
+  %async_wrapped (p: f32[4]) -> f32[4] {
+    %p = f32[4] parameter(0)
+    ROOT %inner_op = f32[4] negate(%p)
+  }
+
+  ENTRY %main (a: f32[4]) -> f32[4] {
+    %a = f32[4] parameter(0)
+    %outer_op = f32[4] negate(%a)
+    %async-start = ((f32[4]), f32[4], u32[]) async-start(%outer_op),
+      calls=%async_wrapped
+    %async-done = f32[4] async-done(%async-start)
+    ROOT %result = f32[4] add(%outer_op, %async-done)
+  }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(module_, ParseAndReturnVerifiedModule(hlo_string));
+  ASSERT_OK_AND_ASSIGN(alias_analysis_,
+                       HloAliasAnalysis::Run(module_.get(), &alias_info_));
+  ASSERT_OK_AND_ASSIGN(hlo_live_range_,
+                       HloLiveRange::Run(module_->schedule(), *alias_analysis_,
+                                         module_->entry_computation()));
+  CheckSchedule();
+
+  HloComputation* async_wrapped =
+      module_->GetComputationWithName("async_wrapped");
+  ASSERT_NE(async_wrapped, nullptr);
+  const HloInstruction* inner_op =
+      async_wrapped->GetInstructionWithName("inner_op");
+  ASSERT_NE(inner_op, nullptr);
+
+  const HloInstruction* async_done =
+      module_->entry_computation()->GetInstructionWithName("async-done");
+  ASSERT_NE(async_done, nullptr);
+  const HloInstruction* result =
+      module_->entry_computation()->GetInstructionWithName("result");
+  ASSERT_NE(result, nullptr);
+
+  const HloInstruction* async_start =
+      module_->entry_computation()->GetInstructionWithName("async-start");
+  ASSERT_NE(async_start, nullptr);
+
+  auto inner_range = LiveRangeAt(inner_op);
+  auto async_start_time =
+      hlo_live_range_->instruction_schedule().at(async_start);
+  auto async_done_time = hlo_live_range_->instruction_schedule().at(async_done);
+  auto result_time = hlo_live_range_->instruction_schedule().at(result);
+
+  EXPECT_EQ(inner_range.start, async_start_time);
+  EXPECT_GT(result_time, async_done_time);
+  EXPECT_EQ(inner_range.end, result_time);
+}
+
+TEST_F(HloLiveRangeTest, AsyncInnerParameterStartExtendedToOuterStart) {
+  const std::string hlo_string = R"hlo(
+  HloModule AsyncInnerParamStart, is_scheduled=true
+
+  %async_wrapped (p: f32[4]) -> f32[4] {
+    %p = f32[4] parameter(0)
+    ROOT %inner_op = f32[4] negate(%p)
+  }
+
+  ENTRY %main (a: f32[4]) -> f32[4] {
+    %a = f32[4] parameter(0)
+    %async-start = ((f32[4]), f32[4], u32[]) async-start(%a),
+      calls=%async_wrapped
+    %async-done = f32[4] async-done(%async-start)
+    ROOT %result = f32[4] negate(%async-done)
+  }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(module_, ParseAndReturnVerifiedModule(hlo_string));
+  ASSERT_OK_AND_ASSIGN(alias_analysis_,
+                       HloAliasAnalysis::Run(module_.get(), &alias_info_));
+  ASSERT_OK_AND_ASSIGN(hlo_live_range_,
+                       HloLiveRange::Run(module_->schedule(), *alias_analysis_,
+                                         module_->entry_computation()));
+  CheckSchedule();
+
+  HloComputation* async_wrapped =
+      module_->GetComputationWithName("async_wrapped");
+  ASSERT_NE(async_wrapped, nullptr);
+
+  const HloInstruction* async_start =
+      module_->entry_computation()->GetInstructionWithName("async-start");
+  ASSERT_NE(async_start, nullptr);
+  const HloInstruction* inner_param =
+      async_wrapped->GetInstructionWithName("p");
+  const HloInstruction* inner_op =
+      async_wrapped->GetInstructionWithName("inner_op");
+  ASSERT_NE(inner_param, nullptr);
+  ASSERT_NE(inner_op, nullptr);
+
+  auto async_start_time =
+      hlo_live_range_->instruction_schedule().at(async_start);
+
+  EXPECT_EQ(LiveRangeAt(inner_param).start, 0);
+  EXPECT_EQ(LiveRangeAt(inner_op).start, async_start_time);
+}
+
+TEST_F(HloLiveRangeTest, AsyncInnerBufferStartIsAsyncStartTime) {
+  const std::string hlo_string = R"hlo(
+  HloModule AsyncInnerOverlap, is_scheduled=true
+
+  %async_wrapped (p: f32[4]) -> f32[4] {
+    %p = f32[4] parameter(0)
+    ROOT %inner_op = f32[4] negate(%p)
+  }
+
+  ENTRY %main (a: f32[4]) -> f32[4] {
+    %a = f32[4] parameter(0)
+    %temp = f32[4] negate(%a)
+    %outer = f32[4] negate(%temp)
+    %async-start = ((f32[4]), f32[4], u32[]) async-start(%outer),
+      calls=%async_wrapped
+    %async-done = f32[4] async-done(%async-start)
+    ROOT %result = f32[4] negate(%async-done)
+  }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(module_, ParseAndReturnVerifiedModule(hlo_string));
+  ASSERT_OK_AND_ASSIGN(alias_analysis_,
+                       HloAliasAnalysis::Run(module_.get(), &alias_info_));
+  ASSERT_OK_AND_ASSIGN(hlo_live_range_,
+                       HloLiveRange::Run(module_->schedule(), *alias_analysis_,
+                                         module_->entry_computation()));
+  CheckSchedule();
+
+  const HloInstruction* async_start =
+      module_->entry_computation()->GetInstructionWithName("async-start");
+  const HloInstruction* temp =
+      module_->entry_computation()->GetInstructionWithName("temp");
+  HloComputation* async_wrapped =
+      module_->GetComputationWithName("async_wrapped");
+  ASSERT_NE(async_start, nullptr);
+  ASSERT_NE(temp, nullptr);
+  ASSERT_NE(async_wrapped, nullptr);
+
+  const HloInstruction* inner_op =
+      async_wrapped->GetInstructionWithName("inner_op");
+  ASSERT_NE(inner_op, nullptr);
+
+  auto async_start_time =
+      hlo_live_range_->instruction_schedule().at(async_start);
+  auto temp_range = LiveRangeAt(temp);
+  auto inner_range = LiveRangeAt(inner_op);
+
+  EXPECT_EQ(inner_range.start, async_start_time);
+  EXPECT_GT(inner_range.start, temp_range.end);
+}
+
+TEST_F(HloLiveRangeTest, AsyncComputationSharedByMultipleCallersUsesMinStart) {
+  const std::string hlo_string = R"hlo(
+  HloModule m, is_scheduled=true
+
+  %nested (q: f32[4]) -> f32[4] {
+    %q = f32[4] parameter(0)
+    %t = f32[4] negate(%q)
+    ROOT %n = f32[4] negate(%t)
+  }
+
+  %async_computation (p: f32[4]) -> f32[4] {
+    %p = f32[4] parameter(0)
+    ROOT %c = f32[4] call(%p), to_apply=%nested
+  }
+
+  %while_cond (wp: ((f32[4]), f32[4], u32[])) -> pred[] {
+    %wp = ((f32[4]), f32[4], u32[]) parameter(0)
+    ROOT %cond = pred[] constant(true)
+  }
+
+  %while_body (bp: ((f32[4]), f32[4], u32[])) -> ((f32[4]), f32[4], u32[]) {
+    %bp = ((f32[4]), f32[4], u32[]) parameter(0)
+    %g = f32[4] get-tuple-element(%bp), index=1
+    ROOT %s = ((f32[4]), f32[4], u32[]) async-start(%g), calls=%async_computation
+  }
+
+  ENTRY %main (a: f32[4]) -> ((f32[4]), f32[4], u32[]) {
+    %a = f32[4] parameter(0)
+    %init = ((f32[4]), f32[4], u32[]) async-start(%a), calls=%async_computation
+    ROOT %loop = ((f32[4]), f32[4], u32[]) while(%init), condition=%while_cond, body=%while_body
+  }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(module_, ParseAndReturnVerifiedModule(hlo_string));
+  ASSERT_OK_AND_ASSIGN(alias_analysis_,
+                       HloAliasAnalysis::Run(module_.get(), &alias_info_));
+  ASSERT_OK_AND_ASSIGN(hlo_live_range_,
+                       HloLiveRange::Run(module_->schedule(), *alias_analysis_,
+                                         module_->entry_computation()));
+  CheckSchedule();
+
+  HloComputation* nested = module_->GetComputationWithName("nested");
+  ASSERT_NE(nested, nullptr);
+  const HloInstruction* t = nested->GetInstructionWithName("t");
+  ASSERT_NE(t, nullptr);
+
+  const HloInstruction* init =
+      module_->entry_computation()->GetInstructionWithName("init");
+  ASSERT_NE(init, nullptr);
+
+  auto init_time = hlo_live_range_->instruction_schedule().at(init);
+  auto t_range = LiveRangeAt(t);
+
+  EXPECT_LE(t_range.start, t_range.end);
+  EXPECT_LT(t_range.start, init_time);
+}
+
+TEST_F(HloLiveRangeTest, NestedAsyncViaCall) {
+  const std::string hlo_string = R"hlo(
+  HloModule NestedAsyncViaCall, is_scheduled=true
+
+  %inner_async_wrapped (p_inner: f32[4]) -> f32[4] {
+    %p_inner = f32[4] parameter(0)
+    ROOT %y = f32[4] negate(%p_inner)
+  }
+
+  %outer_callee (q: f32[4]) -> f32[4] {
+    %q = f32[4] parameter(0)
+    %x = f32[4] negate(%q)
+    %inner_start = ((f32[4]), f32[4], u32[]) async-start(%x),
+      calls=%inner_async_wrapped
+    %inner_done = f32[4] async-done(%inner_start)
+    ROOT %z = f32[4] add(%x, %inner_done)
+  }
+
+  %outer_async_wrapped (p_outer: f32[4]) -> f32[4] {
+    %p_outer = f32[4] parameter(0)
+    ROOT %outer_call = f32[4] call(%p_outer), to_apply=%outer_callee
+  }
+
+  ENTRY %main (a: f32[4]) -> f32[4] {
+    %a = f32[4] parameter(0)
+    %outer_start = ((f32[4]), f32[4], u32[]) async-start(%a),
+      calls=%outer_async_wrapped
+    ROOT %outer_done = f32[4] async-done(%outer_start)
+  }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(module_, ParseAndReturnVerifiedModule(hlo_string));
+  ASSERT_OK_AND_ASSIGN(alias_analysis_,
+                       HloAliasAnalysis::Run(module_.get(), &alias_info_));
+  ASSERT_OK_AND_ASSIGN(hlo_live_range_,
+                       HloLiveRange::Run(module_->schedule(), *alias_analysis_,
+                                         module_->entry_computation()));
+  CheckSchedule();
+
+  HloComputation* outer_callee =
+      module_->GetComputationWithName("outer_callee");
+  ASSERT_NE(outer_callee, nullptr);
+  const HloInstruction* x = outer_callee->GetInstructionWithName("x");
+  const HloInstruction* z = outer_callee->GetInstructionWithName("z");
+  ASSERT_NE(x, nullptr);
+  ASSERT_NE(z, nullptr);
+
+  const HloInstruction* inner_start =
+      outer_callee->GetInstructionWithName("inner_start");
+  ASSERT_NE(inner_start, nullptr);
+
+  auto x_range = LiveRangeAt(x);
+  auto z_range = LiveRangeAt(z);
+  auto inner_start_time =
+      hlo_live_range_->instruction_schedule().at(inner_start);
+  auto z_time = hlo_live_range_->instruction_schedule().at(z);
+
+  // x is used within its own (nested, called-via-kCall) computation by
+  // inner_start and z; its start must not be pushed later than those uses.
+  EXPECT_LE(x_range.start, inner_start_time);
+  EXPECT_LE(x_range.start, z_time);
+  EXPECT_LE(x_range.start, x_range.end);
+  EXPECT_LE(z_range.start, z_range.end);
+}
+
+// Verifies that when async-start binds the output buffer early while a second
+// input is deferred until async-update, FlattenSchedule places async_wrapped
+// right before async-update, and the output live range still starts at
+// async-start so intervening ops (late_op) cannot alias the output buffer.
+TEST_F(HloLiveRangeTest, EarlyBoundOutputWithLateBoundInputDirectAsync) {
+  const std::string hlo_string = R"hlo(
+  HloModule EarlyBoundOutputDirectAsync, is_scheduled=true
+
+  %async_wrapped (p0: f32[4], p1: f32[4]) -> f32[4] {
+    %p0 = f32[4] parameter(0)
+    %p1 = f32[4] parameter(1)
+    ROOT %inner_add = f32[4] add(%p0, %p1)
+  }
+
+  ENTRY %main (a: f32[4], b: f32[4]) -> f32[4] {
+    %a = f32[4] parameter(0)
+    %b = f32[4] parameter(1)
+    %early_op = f32[4] negate(%a)
+    %async_start = ((f32[4]), f32[4], u32[]) async-start(%early_op),
+      calls=%async_wrapped
+    %late_op = f32[4] negate(%b)
+    %async_update = ((f32[4], f32[4]), f32[4], u32[]) async-update(
+      %async_start, %late_op)
+    %async_done = f32[4] async-done(%async_update)
+    ROOT %result = f32[4] negate(%async_done)
+  }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(module_, ParseAndReturnVerifiedModule(hlo_string));
+  ASSERT_OK_AND_ASSIGN(alias_analysis_,
+                       HloAliasAnalysis::Run(module_.get(), &alias_info_));
+  ASSERT_OK_AND_ASSIGN(hlo_live_range_,
+                       HloLiveRange::Run(module_->schedule(), *alias_analysis_,
+                                         module_->entry_computation()));
+  CheckSchedule();
+
+  HloComputation* async_wrapped =
+      module_->GetComputationWithName("async_wrapped");
+  ASSERT_NE(async_wrapped, nullptr);
+  const HloInstruction* inner_add =
+      async_wrapped->GetInstructionWithName("inner_add");
+  ASSERT_NE(inner_add, nullptr);
+
+  HloComputation* entry = module_->entry_computation();
+  const HloInstruction* async_start =
+      entry->GetInstructionWithName("async_start");
+  const HloInstruction* late_op = entry->GetInstructionWithName("late_op");
+  const HloInstruction* async_update =
+      entry->GetInstructionWithName("async_update");
+  ASSERT_NE(async_start, nullptr);
+  ASSERT_NE(late_op, nullptr);
+  ASSERT_NE(async_update, nullptr);
+
+  const auto& schedule_map = hlo_live_range_->instruction_schedule();
+  HloLiveRange::LogicalTime async_start_time = schedule_map.at(async_start);
+  HloLiveRange::LogicalTime late_op_time = schedule_map.at(late_op);
+  HloLiveRange::LogicalTime async_update_time = schedule_map.at(async_update);
+  LiveRangeBounds output_range = LiveRangeAt(inner_add);
+
+  EXPECT_LT(async_start_time, late_op_time);
+  EXPECT_LT(late_op_time, async_update_time);
+  EXPECT_EQ(output_range.start, async_start_time);
+}
+
+// Same early bound output scenario as above, except the output HloValue is
+// defined inside a nested call computation (sc_program) rather than directly
+// in async_wrapped.
+TEST_F(HloLiveRangeTest, EarlyBoundOutputWithLateBoundInputNestedCall) {
+  const std::string hlo_string = R"hlo(
+  HloModule EarlyBoundOutputNestedCall, is_scheduled=true
+
+  %sc_program (param_0: f32[4], param_1: f32[4]) -> f32[4] {
+    %param_0 = f32[4] parameter(0)
+    %param_1 = f32[4] parameter(1)
+    ROOT %sc_out = f32[4] add(%param_0, %param_1)
+  }
+
+  %async_wrapped (async_param_0: f32[4], async_param_1: f32[4]) -> f32[4] {
+    %async_param_0 = f32[4] parameter(0)
+    %async_param_1 = f32[4] parameter(1)
+    ROOT %call = f32[4] call(%async_param_0, %async_param_1),
+      to_apply=%sc_program
+  }
+
+  ENTRY %main (a: f32[4], b: f32[4]) -> f32[4] {
+    %a = f32[4] parameter(0)
+    %b = f32[4] parameter(1)
+    %early_op = f32[4] negate(%a)
+    %async_start = ((f32[4]), f32[4], u32[]) async-start(%early_op),
+      calls=%async_wrapped
+    %late_op = f32[4] negate(%b)
+    %async_update = ((f32[4], f32[4]), f32[4], u32[]) async-update(
+      %async_start, %late_op)
+    %async_done = f32[4] async-done(%async_update)
+    ROOT %result = f32[4] negate(%async_done)
+  }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(module_, ParseAndReturnVerifiedModule(hlo_string));
+  ASSERT_OK_AND_ASSIGN(alias_analysis_,
+                       HloAliasAnalysis::Run(module_.get(), &alias_info_));
+  ASSERT_OK_AND_ASSIGN(hlo_live_range_,
+                       HloLiveRange::Run(module_->schedule(), *alias_analysis_,
+                                         module_->entry_computation()));
+  CheckSchedule();
+
+  HloComputation* sc_program = module_->GetComputationWithName("sc_program");
+  ASSERT_NE(sc_program, nullptr);
+  const HloInstruction* sc_out = sc_program->GetInstructionWithName("sc_out");
+  ASSERT_NE(sc_out, nullptr);
+
+  HloComputation* entry = module_->entry_computation();
+  const HloInstruction* async_start =
+      entry->GetInstructionWithName("async_start");
+  const HloInstruction* late_op = entry->GetInstructionWithName("late_op");
+  const HloInstruction* async_update =
+      entry->GetInstructionWithName("async_update");
+  ASSERT_NE(async_start, nullptr);
+  ASSERT_NE(late_op, nullptr);
+  ASSERT_NE(async_update, nullptr);
+
+  const auto& schedule_map = hlo_live_range_->instruction_schedule();
+  HloLiveRange::LogicalTime async_start_time = schedule_map.at(async_start);
+  HloLiveRange::LogicalTime late_op_time = schedule_map.at(late_op);
+  HloLiveRange::LogicalTime async_update_time = schedule_map.at(async_update);
+  LiveRangeBounds output_range = LiveRangeAt(sc_out);
+
+  EXPECT_LT(async_start_time, late_op_time);
+  EXPECT_LT(late_op_time, async_update_time);
+  EXPECT_EQ(output_range.start, async_start_time);
+}
+
+// Negative test: when async-start leaves output subshape {1} unbound as () and
+// only async-update binds it, the output live range must stay after late_op
+// (anchored at the flattened async body) instead of pulling back to
+// async-start.
+TEST_F(HloLiveRangeTest, LateBoundOutputAtAsyncUpdateNotPulledBackToStart) {
+  const std::string hlo_string = R"hlo(
+  HloModule LateBoundOutputAtAsyncUpdate, is_scheduled=true
+
+  %async_wrapped (p0: f32[4], p1: f32[4]) -> f32[4] {
+    %p0 = f32[4] parameter(0)
+    %p1 = f32[4] parameter(1)
+    ROOT %inner_add = f32[4] add(%p0, %p1)
+  }
+
+  ENTRY %main (a: f32[4], b: f32[4]) -> f32[4] {
+    %a = f32[4] parameter(0)
+    %b = f32[4] parameter(1)
+    %early_op = f32[4] negate(%a)
+    %async_start = ((f32[4]), (), u32[]) async-start(%early_op),
+      calls=%async_wrapped
+    %late_op = f32[4] negate(%b)
+    %async_update = ((f32[4], f32[4]), f32[4], u32[]) async-update(
+      %async_start, %late_op)
+    %async_done = f32[4] async-done(%async_update)
+    ROOT %result = f32[4] negate(%async_done)
+  }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(module_, ParseAndReturnVerifiedModule(hlo_string));
+  ASSERT_OK_AND_ASSIGN(alias_analysis_,
+                       HloAliasAnalysis::Run(module_.get(), &alias_info_));
+  ASSERT_OK_AND_ASSIGN(hlo_live_range_,
+                       HloLiveRange::Run(module_->schedule(), *alias_analysis_,
+                                         module_->entry_computation()));
+  CheckSchedule();
+
+  HloComputation* async_wrapped =
+      module_->GetComputationWithName("async_wrapped");
+  ASSERT_NE(async_wrapped, nullptr);
+  const HloInstruction* inner_add =
+      async_wrapped->GetInstructionWithName("inner_add");
+  ASSERT_NE(inner_add, nullptr);
+
+  HloComputation* entry = module_->entry_computation();
+  const HloInstruction* async_start =
+      entry->GetInstructionWithName("async_start");
+  const HloInstruction* late_op = entry->GetInstructionWithName("late_op");
+  const HloInstruction* async_update =
+      entry->GetInstructionWithName("async_update");
+  ASSERT_NE(async_start, nullptr);
+  ASSERT_NE(late_op, nullptr);
+  ASSERT_NE(async_update, nullptr);
+
+  const auto& schedule_map = hlo_live_range_->instruction_schedule();
+  HloLiveRange::LogicalTime async_start_time = schedule_map.at(async_start);
+  HloLiveRange::LogicalTime late_op_time = schedule_map.at(late_op);
+  HloLiveRange::LogicalTime inner_add_time = schedule_map.at(inner_add);
+  HloLiveRange::LogicalTime async_update_time = schedule_map.at(async_update);
+  LiveRangeBounds output_range = LiveRangeAt(inner_add);
+
+  EXPECT_GT(output_range.start, async_start_time);
+  EXPECT_GT(output_range.start, late_op_time);
+  EXPECT_GE(output_range.start, inner_add_time);
+  EXPECT_LE(output_range.start, async_update_time);
+}
+
+// Verifies independent clamping for a multi stage tuple output: {1, 0} binds
+// at async-start, {1, 1} binds at async_update_1, and the final input binds at
+// async_update_2 (where FlattenSchedule inlines the body). Each tuple element
+// must start at the async op where it first becomes bound.
+TEST_F(HloLiveRangeTest,
+       PartialEarlyBoundTupleOutputClampsEachElementToBindingPoint) {
+  const std::string hlo_string = R"hlo(
+  HloModule PartialEarlyBoundTupleOutput, is_scheduled=true
+
+  %callee (c0: f32[4], c1: f32[4], c2: f32[4]) -> (f32[4], f32[4]) {
+    %c0 = f32[4] parameter(0)
+    %c1 = f32[4] parameter(1)
+    %c2 = f32[4] parameter(2)
+    %out0 = f32[4] add(%c0, %c1)
+    %out1 = f32[4] add(%c1, %c2)
+    ROOT %tuple = (f32[4], f32[4]) tuple(%out0, %out1)
+  }
+
+  %async_wrapped (p0: f32[4], p1: f32[4], p2: f32[4]) -> (f32[4], f32[4]) {
+    %p0 = f32[4] parameter(0)
+    %p1 = f32[4] parameter(1)
+    %p2 = f32[4] parameter(2)
+    ROOT %call = (f32[4], f32[4]) call(%p0, %p1, %p2), to_apply=%callee
+  }
+
+  ENTRY %main (a: f32[4], b: f32[4], c: f32[4]) -> f32[4] {
+    %a = f32[4] parameter(0)
+    %b = f32[4] parameter(1)
+    %c = f32[4] parameter(2)
+    %op0 = f32[4] negate(%a)
+    %async_start = ((f32[4]), (f32[4], ()), u32[]) async-start(%op0),
+      calls=%async_wrapped
+    %op1 = f32[4] negate(%b)
+    %async_update_1 = ((f32[4], f32[4]), (f32[4], f32[4]), u32[]) async-update(
+      %async_start, %op1)
+    %op2 = f32[4] negate(%c)
+    %async_update_2 = ((f32[4], f32[4], f32[4]), (f32[4], f32[4]), u32[])
+      async-update(%async_update_1, %op2)
+    %async_done = (f32[4], f32[4]) async-done(%async_update_2)
+    %g0 = f32[4] get-tuple-element(%async_done), index=0
+    %g1 = f32[4] get-tuple-element(%async_done), index=1
+    ROOT %result = f32[4] add(%g0, %g1)
+  }
+  )hlo";
+
+  ASSERT_OK_AND_ASSIGN(module_, ParseAndReturnVerifiedModule(hlo_string));
+  ASSERT_OK_AND_ASSIGN(alias_analysis_,
+                       HloAliasAnalysis::Run(module_.get(), &alias_info_));
+  ASSERT_OK_AND_ASSIGN(hlo_live_range_,
+                       HloLiveRange::Run(module_->schedule(), *alias_analysis_,
+                                         module_->entry_computation()));
+  CheckSchedule();
+
+  HloComputation* callee = module_->GetComputationWithName("callee");
+  ASSERT_NE(callee, nullptr);
+  const HloInstruction* out0 = callee->GetInstructionWithName("out0");
+  const HloInstruction* out1 = callee->GetInstructionWithName("out1");
+  ASSERT_NE(out0, nullptr);
+  ASSERT_NE(out1, nullptr);
+
+  HloComputation* entry = module_->entry_computation();
+  const HloInstruction* async_start =
+      entry->GetInstructionWithName("async_start");
+  const HloInstruction* op1 = entry->GetInstructionWithName("op1");
+  const HloInstruction* async_update_1 =
+      entry->GetInstructionWithName("async_update_1");
+  const HloInstruction* op2 = entry->GetInstructionWithName("op2");
+  const HloInstruction* async_update_2 =
+      entry->GetInstructionWithName("async_update_2");
+  ASSERT_NE(async_start, nullptr);
+  ASSERT_NE(op1, nullptr);
+  ASSERT_NE(async_update_1, nullptr);
+  ASSERT_NE(op2, nullptr);
+  ASSERT_NE(async_update_2, nullptr);
+
+  const auto& schedule_map = hlo_live_range_->instruction_schedule();
+  HloLiveRange::LogicalTime async_start_time = schedule_map.at(async_start);
+  HloLiveRange::LogicalTime op1_time = schedule_map.at(op1);
+  HloLiveRange::LogicalTime async_update_1_time =
+      schedule_map.at(async_update_1);
+  HloLiveRange::LogicalTime op2_time = schedule_map.at(op2);
+  HloLiveRange::LogicalTime async_update_2_time =
+      schedule_map.at(async_update_2);
+
+  EXPECT_LT(async_start_time, op1_time);
+  EXPECT_LT(op1_time, async_update_1_time);
+  EXPECT_LT(async_update_1_time, op2_time);
+  EXPECT_LT(op2_time, async_update_2_time);
+  EXPECT_EQ(LiveRangeAt(out0).start, async_start_time);
+  EXPECT_EQ(LiveRangeAt(out1).start, async_update_1_time);
+}
+
 }  // namespace
 }  // namespace xla

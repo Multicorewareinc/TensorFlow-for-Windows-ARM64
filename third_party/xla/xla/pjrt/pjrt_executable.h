@@ -52,10 +52,13 @@ limitations under the License.
 #include "xla/service/hlo.pb.h"
 #include "xla/service/hlo_cost_analysis.h"
 #include "xla/shape.h"
+#include "xla/tsl/concurrency/ref_count.h"
 #include "xla/util.h"
 #include "xla/xla_data.pb.h"
 
 namespace xla {
+
+class CustomOptions;
 
 class PjRtClient;
 
@@ -66,7 +69,7 @@ class PjRtClient;
 // environment specific information to enable communication between devices on
 // different slices. Passed as options during compile and execute.
 // Implementations that do not support this are allowed to pass nullptr.
-class MultiSliceConfig {
+class MultiSliceConfig : public tsl::ReferenceCounted<MultiSliceConfig> {
  public:
   virtual ~MultiSliceConfig();
 
@@ -81,7 +84,17 @@ class MultiSliceConfig {
 
   // Returns a serialized proto representing MultiSliceConfig.
   virtual std::string Serialize() const = 0;
+
+  // Translates a multi-slice device ID from a DeviceAssignment into a
+  // slice-local GlobalDeviceId if the device is on `SliceId()`, or
+  // `std::nullopt` if the device is on a non-local slice.
+  virtual absl::StatusOr<std::optional<GlobalDeviceId>> GetSliceLocalDeviceId(
+      int64_t multi_slice_device_id) const {
+    return absl::UnimplementedError("GetSliceLocalDeviceId is not supported.");
+  }
 };
+
+using MultiSliceConfigRef = tsl::RCReference<const MultiSliceConfig>;
 
 struct CompileOptions {
   // The layouts of the arguments that the computation should expect.
@@ -109,8 +122,16 @@ struct CompileOptions {
 
   // Set multi_slice_config to trigger compilation for DCN connected multi
   // slice operation.
-  const MultiSliceConfig* multi_slice_config = nullptr;
+  MultiSliceConfigRef multi_slice_config;
   std::string serialized_multi_slice_config = "";
+
+  void set_multi_slice_config(MultiSliceConfigRef config) {
+    multi_slice_config = std::move(config);
+  }
+
+  const MultiSliceConfig* get_multi_slice_config() const {
+    return multi_slice_config.get();
+  }
 
   // Key-value string pairs, parsed in order to set miscellaneous options,
   // overriding if appropriate.
@@ -308,6 +329,9 @@ struct ExecuteOptions {
   // may be executed in any order and concurrently.
   int64_t execution_stream_id = 0;
 
+  // If non-null, per-execution custom options passed to the runtime.
+  std::shared_ptr<const CustomOptions> custom_options;
+
   // The `call_location` field is used to pass down call site location
   // information from higher-level frameworks like JAX and PyTorch to the PJRT
   // plugin. This field stores the source location (e.g., file:line) of the
@@ -354,7 +378,10 @@ struct ExecuteOptions {
   }
 };
 
-class PjRtExecutable {
+class PjRtExecutable;
+using PjRtExecutableRef = tsl::RCReference<PjRtExecutable>;
+
+class PjRtExecutable : public tsl::ReferenceCounted<PjRtExecutable> {
  public:
   virtual ~PjRtExecutable() = default;
 
@@ -456,6 +483,16 @@ class PjRtExecutable {
 
   virtual absl::StatusOr<struct CompileOptions> GetCompileOptions() const {
     return absl::UnimplementedError("GetCompileOptions is not implemented.");
+  }
+
+  template <typename T>
+  T* down_cast() {
+    return dynamic_cast<T*>(this);
+  }
+
+  template <typename T>
+  const T* down_cast() const {
+    return dynamic_cast<const T*>(this);
   }
 };
 

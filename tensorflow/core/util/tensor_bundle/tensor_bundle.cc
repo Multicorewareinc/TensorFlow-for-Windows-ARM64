@@ -15,12 +15,18 @@ limitations under the License.
 
 #include "tensorflow/core/util/tensor_bundle/tensor_bundle.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <utility>
 
 #include "absl/base/call_once.h"
+#include "absl/status/status.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/str_format.h"
 #include "absl/synchronization/mutex.h"
 #include "xla/tsl/lib/io/buffered_file.h"
 #include "xla/tsl/util/byte_swap_array.h"
@@ -51,6 +57,7 @@ limitations under the License.
 #include "tensorflow/core/platform/stringprintf.h"
 #include "tensorflow/core/platform/tstring.h"
 #include "tensorflow/core/util/env_var.h"
+#include "tensorflow/core/util/overflow.h"
 #include "tensorflow/core/util/saved_tensor_slice_util.h"
 #include "tensorflow/core/util/tensor_bundle/byte_swap_tensor.h"
 #include "tensorflow/core/util/tensor_bundle/naming.h"
@@ -84,6 +91,37 @@ const int64_t kMinSectionSize = static_cast<int64_t>(1) << 31;
 
 namespace {
 
+// Checks the bytes that every encoded element must occupy. Call before
+// allocating from a recorded shape; a full partitioned-tensor entry has no
+// payload and must be checked through its individual stored slice entries.
+absl::Status ValidateVariableLengthEntrySize(const BundleEntryProto& entry,
+                                             int64_t num_elements,
+                                             absl::string_view key) {
+  if (entry.size() < 0) {
+    return errors::DataLoss("Invalid size in bundle entry: ", entry.size());
+  }
+  if (num_elements < 0) {
+    return errors::DataLoss("Invalid element count in bundle entry: key ", key,
+                            "; element count ", num_elements);
+  }
+  const uint64_t elements = static_cast<uint64_t>(num_elements);
+  const uint64_t entry_size = static_cast<uint64_t>(entry.size());
+  if (entry.dtype() == DT_STRING && !(elements == 0 && entry_size == 0) &&
+      (entry_size < sizeof(uint32_t) ||
+       elements > entry_size - sizeof(uint32_t))) {
+    return errors::DataLoss("Invalid size in bundle entry: key ", key,
+                            "; stored size ", entry.size(),
+                            "; string element count ", elements);
+  }
+  if (entry.dtype() == DT_VARIANT &&
+      elements > entry_size / (1 + sizeof(uint32_t))) {
+    return errors::DataLoss("Invalid size in bundle entry: key ", key,
+                            "; stored size ", entry.size(),
+                            "; variant element count ", elements);
+  }
+  return absl::OkStatus();
+}
+
 // Reads "num_elements" string elements from file[offset, offset+size) into the
 // length-N "destination".  Discards the original content of "destination".
 //
@@ -93,8 +131,16 @@ absl::Status ReadStringTensor(io::InputBuffer* buffered_file,
                               size_t num_elements, size_t offset, size_t size,
                               tstring* destination, uint32_t* actual_crc32c,
                               bool need_to_swap_bytes) {
-  if (size == 0) return absl::OkStatus();
-  CHECK_GT(size, 0);
+  if (size == 0) {
+    if (num_elements == 0) return absl::OkStatus();
+    return errors::DataLoss("Nonempty string tensor has an empty bundle entry");
+  }
+  // Every element needs at least one length byte, followed by the checksum.
+  // Check before allocating the length table from untrusted shape metadata.
+  if (size < sizeof(uint32_t) || num_elements > size - sizeof(uint32_t)) {
+    return errors::DataLoss("String element count exceeds bundle entry size ",
+                            size);
+  }
 
   // Reads "num_elements" varint64's from "buffered_file".
   TF_RETURN_IF_ERROR(buffered_file->Seek(offset));
@@ -123,9 +169,10 @@ absl::Status ReadStringTensor(io::InputBuffer* buffered_file,
                          sizeof(uint64_t));
     }
   }
-  if (offset + size < buffered_file->Tell()) {
-    return absl::DataLossError(absl::StrCat(
-        "String lengths longer than expected offset ", offset + size));
+  const size_t length_bytes = buffered_file->Tell() - offset;
+  if (length_bytes > size || size - length_bytes < sizeof(uint32_t)) {
+    return errors::DataLoss(
+        "String lengths and checksum exceed bundle entry size ", size);
   }
 
   // Reads the length-checksum.
@@ -146,6 +193,18 @@ absl::Status ReadStringTensor(io::InputBuffer* buffered_file,
   *actual_crc32c = crc32c::Extend(*actual_crc32c,
                                   reinterpret_cast<char*>(&raw_length_checksum),
                                   sizeof(uint32_t));
+
+  // Validate the combined payload against the bytes left after the length
+  // table and its checksum, without overflowing a sum of string lengths.
+  size_t remaining_bytes = size - length_bytes - sizeof(uint32_t);
+  for (const uint64_t string_length : string_lengths) {
+    if (string_length > remaining_bytes) {
+      return errors::DataLoss(
+          "String data exceeds remaining bundle entry bytes: ", string_length,
+          " > ", remaining_bytes);
+    }
+    remaining_bytes -= string_length;
+  }
 
   // Reads the actual string bytes.
   for (size_t i = 0; i < num_elements; ++i) {
@@ -170,8 +229,17 @@ absl::Status ReadVariantTensor(io::InputBuffer* buffered_file, Tensor* ret,
   //   [varint64 lenN][bytes variantN][4 byte checksum]
   // Var "crc32c" checksums all the lens, variant bytes, individual variant
   // checksums (as uint32, not varint32 bytes).
-  if (size == 0) return absl::OkStatus();
   size_t num_elements = ret->NumElements();
+  if (size == 0) {
+    if (num_elements == 0) return absl::OkStatus();
+    return errors::DataLoss(
+        "Nonempty variant tensor has an empty bundle entry");
+  }
+  // Each element needs at least one length byte and a four-byte checksum.
+  if (num_elements > size / (1 + sizeof(uint32_t))) {
+    return errors::DataLoss("Variant element count exceeds bundle entry size ",
+                            size);
+  }
 
   // Reads the actual string bytes.
   TF_RETURN_IF_ERROR(buffered_file->Seek(offset));
@@ -180,6 +248,14 @@ absl::Status ReadVariantTensor(io::InputBuffer* buffered_file, Tensor* ret,
     // Read the serialized variant length.
     uint64_t string_length = 0;
     TF_RETURN_IF_ERROR(buffered_file->ReadVarint64(&string_length));
+    // Tell() includes all preceding elements and the current length varint.
+    // Reserve the checksum bytes before allocating or reading the payload.
+    const size_t consumed_bytes = buffered_file->Tell() - offset;
+    if (consumed_bytes > size || size - consumed_bytes < sizeof(uint32_t) ||
+        string_length > size - consumed_bytes - sizeof(uint32_t)) {
+      return errors::DataLoss(
+          "Variant data and checksum exceed remaining bundle entry bytes");
+    }
     *actual_crc32c = crc32c::Extend(
         *actual_crc32c, reinterpret_cast<const char*>(&string_length),
         sizeof(uint64_t));
@@ -386,6 +462,43 @@ bool IsFullSlice(const TensorSlice& slice_spec,
     slice_spec.SliceTensorShape(full_tensor_shape, &sliced_shape).IgnoreError();
     return sliced_shape == full_tensor_shape;
   }
+}
+
+// Returns whether BundleReader::ReadSlicesInParallel() supports "dtype": the
+// types that the sequential slice copy below supports, except the 4-bit types.
+// Other types, including the 4-bit types, are read one slice after another.
+bool CanReadSlicesInParallel(DataType dtype) {
+  switch (dtype) {
+    case DT_FLOAT:
+    case DT_DOUBLE:
+    case DT_INT32:
+    case DT_UINT8:
+    case DT_INT16:
+    case DT_INT8:
+    case DT_COMPLEX64:
+    case DT_COMPLEX128:
+    case DT_INT64:
+    case DT_BOOL:
+    case DT_QINT32:
+    case DT_QUINT8:
+    case DT_QINT8:
+    case DT_BFLOAT16:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Returns whether "slice" covers all of "shape" in every dimension after the
+// first, so that it is a block of whole rows in row-major order.
+bool IsFullAfterFirstDim(const TensorSlice& slice, const TensorShape& shape) {
+  for (int d = 1; d < shape.dims(); ++d) {
+    if (!slice.IsFullAt(d) &&
+        (slice.start(d) != 0 || slice.length(d) != shape.dim_size(d))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 absl::Status CorruptFileError(const absl::Status& in_status,
@@ -894,10 +1007,23 @@ absl::Status BundleReader::GetBundleEntryProto(absl::string_view key,
 
 absl::Status BundleReader::GetValue(const BundleEntryProto& entry,
                                     Tensor* val) {
+  if (!TensorShape::IsValid(entry.shape())) {
+    return absl::DataLossError(absl::StrCat("Invalid tensor shape: ", key(),
+                                            " ",
+                                            entry.shape().ShortDebugString()));
+  }
+  const TensorShape stored_shape(entry.shape());
+  TF_RETURN_IF_ERROR(ValidateVariableLengthEntrySize(
+      entry, stored_shape.num_elements(), key()));
+
   Tensor* ret = val;
-  const TensorShape stored_shape(TensorShape(entry.shape()));
   if (val->NumElements() == 0) {
     ret = new Tensor(entry.dtype(), stored_shape);
+  } else if (val->NumElements() != stored_shape.num_elements()) {
+    return absl::DataLossError(
+        absl::StrCat("Invalid element count in bundle entry: key ", key(),
+                     "; stored elements ", stored_shape.num_elements(),
+                     "; expected elements ", val->NumElements()));
   }
 
   // Validates the "size" field.
@@ -906,19 +1032,6 @@ absl::Status BundleReader::GetValue(const BundleEntryProto& entry,
       return absl::DataLossError(absl::StrCat(
           "Invalid size in bundle entry: key ", key(), "; stored size ",
           entry.size(), "; expected size ", ret->TotalBytes()));
-    }
-  } else if (entry.dtype() == DT_STRING) {
-    // Relaxes the check for string tensors as follows:
-    //   entry.size() == bytes(varint lengths) + bytes(data)
-    //                >= NumElems + bytes(data), since size bytes(varint) >= 1.
-    //   TotalBytes() == sizeof(tstring) * NumElems + bytes(data)
-    // Since we don't know bytes(varint lengths), we just check an inequality.
-    const size_t lower_bound = ret->NumElements() + ret->TotalBytes() -
-                               sizeof(tstring) * ret->NumElements();
-    if (entry.size() < lower_bound) {
-      return absl::DataLossError(absl::StrCat(
-          "Invalid size in bundle entry: key ", key(), "; stored size ",
-          entry.size(), "; expected size is at least ", lower_bound));
     }
   }
 
@@ -1071,13 +1184,18 @@ absl::Status BundleReader::ReadCurrent(Tensor* val) {
 
 absl::Status BundleReader::LookupTensorSlices(
     absl::string_view key, std::vector<TensorSlice>* slices) {
+  DCHECK(slices != nullptr);
   slices->clear();
   BundleEntryProto entry;
   TF_RETURN_IF_ERROR(GetBundleEntryProto(key, &entry));
-  slices->reserve(entry.slices_size());
+  std::vector<TensorSlice> parsed_slices;
+  parsed_slices.reserve(entry.slices_size());
   for (const auto& slice : entry.slices()) {
-    slices->emplace_back(slice);
+    TensorSlice parsed_slice;
+    TF_RETURN_IF_ERROR(TensorSlice::BuildTensorSlice(slice, &parsed_slice));
+    parsed_slices.push_back(std::move(parsed_slice));
   }
+  slices->swap(parsed_slices);
   return absl::OkStatus();
 }
 
@@ -1094,11 +1212,50 @@ absl::Status BundleReader::GetSliceValue(
     absl::string_view full_tensor_key,
     const BundleEntryProto& full_tensor_entry, const TensorSlice& slice_spec,
     Tensor* val) {
-  using checkpoint::RegisterTensorSlice;
   using checkpoint::TensorSliceSet;
   DCHECK_GE(full_tensor_entry.slices_size(), 0);
 
   const TensorShape full_shape(TensorShape(full_tensor_entry.shape()));
+  // SliceTensorShape only checks the rank and the extent end, so the extents
+  // are checked here as TensorSlice::BuildTensorSlice checks them.
+  for (int d = 0; d < slice_spec.dims(); ++d) {
+    if (slice_spec.IsFullAt(d)) continue;
+    const int64_t start = slice_spec.start(d);
+    const int64_t length = slice_spec.length(d);
+    if (start < 0 || length <= 0) {
+      return absl::InvalidArgumentError(absl::StrCat(
+          "Expected non-negative start and positive length but got start = ",
+          start, ", length = ", length, ": requested slice for ",
+          full_tensor_key, " in dimension ", d));
+    }
+    // Calculating the extent end must not cause signed integer overflow.
+    if (static_cast<uint64_t>(start) + static_cast<uint64_t>(length) >
+        (std::numeric_limits<int64_t>::max)()) {
+      return absl::InvalidArgumentError(absl::StrCat(
+          "Extent end exceeds the maximum possible size: requested slice for ",
+          full_tensor_key, " in dimension ", d, ", start = ", start,
+          ", length = ", length));
+    }
+  }
+
+  TensorShape destination_shape;
+  const absl::Status slice_status =
+      slice_spec.SliceTensorShape(full_shape, &destination_shape);
+  if (!slice_status.ok()) {
+    return absl::InvalidArgumentError(
+        absl::StrCat("Invalid requested slice for ", full_tensor_key, ": ",
+                     slice_status.message()));
+  }
+  bool allocate_destination = (val->NumElements() == 0);
+  if (!allocate_destination && (val->dtype() != full_tensor_entry.dtype() ||
+                                val->shape() != destination_shape)) {
+    return absl::InvalidArgumentError(absl::StrCat(
+        "Destination tensor for ", full_tensor_key, " has dtype ",
+        DataTypeString(val->dtype()), " and shape ", val->shape().DebugString(),
+        "; expected dtype ", DataTypeString(full_tensor_entry.dtype()),
+        " and shape ", destination_shape.DebugString()));
+  }
+
   std::vector<std::pair<TensorSlice, std::string>> details;
   const std::string full_tensor_key_string(full_tensor_key);
   const TensorSliceSet* tss =
@@ -1106,28 +1263,112 @@ absl::Status BundleReader::GetSliceValue(
 
   // Populates the "full tensor key -> TensorSliceSet" cache.
   if (tss == nullptr) {
+    // Build the set locally and add it to the cache only after every slice
+    // registers, so a malformed slice cannot leave an incomplete set behind
+    // for a subsequent lookup.
+    auto new_tss =
+        std::make_unique<TensorSliceSet>(full_shape, full_tensor_entry.dtype());
     if (full_tensor_entry.slices().empty()) {
       // Special case: a writer has saved a tensor fully, but the reader wants
       // to read in slices.  We therefore register the full slice on-demand here
       // without further complicating the on-disk bundle format.
-      TF_RETURN_IF_ERROR(RegisterTensorSlice(
-          full_tensor_key_string, full_shape, full_tensor_entry.dtype(),
-          /* tag */ "",
-          /* full slice */ TensorSlice(full_shape.dims()), &tensor_slices_));
+      TF_RETURN_IF_ERROR(
+          new_tss->Register(TensorSlice(full_shape.dims()), /*tag=*/""));
     }
     for (const TensorSliceProto& slice : full_tensor_entry.slices()) {
-      TF_RETURN_IF_ERROR(RegisterTensorSlice(
-          full_tensor_key_string, full_shape, full_tensor_entry.dtype(),
-          /* tag */ "", TensorSlice(slice), &tensor_slices_));
+      TensorSlice stored_slice;
+      TF_RETURN_IF_ERROR(TensorSlice::BuildTensorSlice(slice, &stored_slice));
+      TF_RETURN_IF_ERROR(new_tss->Register(stored_slice, /*tag=*/""));
     }
-    tss = gtl::FindPtrOrNull(tensor_slices_, full_tensor_key_string);
-    CHECK_NE(tss, nullptr);
+    tss = new_tss.get();
+    tensor_slices_[full_tensor_key_string] = new_tss.release();
   }
   if (!tss->QueryMeta(slice_spec, &details)) {
     return absl::InvalidArgumentError(
         absl::StrCat("Does not have sufficient slices for partitioned tensor ",
                      full_tensor_key,
                      " to restore in slice_spec: ", slice_spec.DebugString()));
+  }
+
+  // With several stored slices, read them in parallel, each from its own file
+  // handle, instead of one after another below. Errors here are about this
+  // tensor only, so they don't change status_ and the reader stays usable.
+  if (details.size() > 1 && !need_to_swap_bytes_ &&
+      full_shape.dims() <= kTensorSliceMaxRank &&
+      CanReadSlicesInParallel(full_tensor_entry.dtype())) {
+    const int64_t element_size_bytes = DataTypeSize(full_tensor_entry.dtype());
+    if (MultiplyWithoutOverflow(destination_shape.num_elements(),
+                                element_size_bytes) < 0) {
+      return absl::DataLossError(
+          absl::StrCat("Slice ", slice_spec.DebugString(), " of tensor ",
+                       full_tensor_key_string, " with shape ",
+                       full_shape.DebugString(), " is too large to restore"));
+    }
+    std::vector<std::pair<TensorSlice, BundleEntryProto>> stored_slices;
+    stored_slices.reserve(details.size());
+    // Looks up every stored slice's metadata first: the table iterator is not
+    // thread-safe.
+    for (const auto& slice_tag_pair : details) {
+      const TensorSlice& stored_slice = slice_tag_pair.first;
+      BundleEntryProto stored_slice_entry = full_tensor_entry;
+      if (!stored_slice.IsFull()) {
+        TF_RETURN_IF_ERROR(
+            GetBundleEntryProto(checkpoint::EncodeTensorNameSlice(
+                                    full_tensor_key_string, stored_slice),
+                                &stored_slice_entry));
+      }
+      if (stored_slice_entry.dtype() != full_tensor_entry.dtype()) {
+        return absl::DataLossError(absl::StrCat(
+            "Stored slice dtype ", DataTypeString(stored_slice_entry.dtype()),
+            " for tensor ", full_tensor_key_string,
+            " does not match full tensor dtype ",
+            DataTypeString(full_tensor_entry.dtype())));
+      }
+      TensorShape expected_slice_shape;
+      TF_RETURN_IF_ERROR(
+          stored_slice.SliceTensorShape(full_shape, &expected_slice_shape));
+      if (TensorShape(stored_slice_entry.shape()) != expected_slice_shape) {
+        return absl::DataLossError(absl::StrCat(
+            "Stored slice shape ",
+            TensorShape(stored_slice_entry.shape()).DebugString(),
+            " for tensor ", full_tensor_key_string,
+            " does not match the expected slice shape ",
+            expected_slice_shape.DebugString(), " derived from full shape ",
+            full_shape.DebugString()));
+      }
+      // Checks every slice's size before allocating the destination, so a
+      // corrupted bundle can't cause a large allocation.
+      const int64_t expected_slice_bytes = MultiplyWithoutOverflow(
+          expected_slice_shape.num_elements(), element_size_bytes);
+      if (expected_slice_bytes < 0 ||
+          stored_slice_entry.size() != expected_slice_bytes) {
+        return absl::DataLossError(absl::StrCat(
+            "Invalid size in bundle entry for slice ",
+            stored_slice.DebugString(), " of tensor ", full_tensor_key_string,
+            ": ", stored_slice_entry.size(), " bytes for shape ",
+            expected_slice_shape.DebugString()));
+      }
+      if (stored_slice_entry.shard_id() < 0 ||
+          stored_slice_entry.shard_id() >= num_shards_ ||
+          stored_slice_entry.offset() < 0) {
+        return absl::DataLossError(absl::StrCat(
+            "Invalid location in bundle entry for slice ",
+            stored_slice.DebugString(), " of tensor ", full_tensor_key_string,
+            ": shard ", stored_slice_entry.shard_id(), " of ", num_shards_,
+            ", offset ", stored_slice_entry.offset()));
+      }
+      stored_slices.emplace_back(stored_slice, std::move(stored_slice_entry));
+    }
+    if (allocate_destination) {
+      *val = Tensor(full_tensor_entry.dtype(), destination_shape);
+    }
+    if (!val->IsInitialized()) {
+      return absl::ResourceExhaustedError(
+          absl::StrCat("Failed to allocate ", destination_shape.DebugString(),
+                       " ", DataTypeString(full_tensor_entry.dtype()),
+                       " tensor to restore ", full_tensor_key_string));
+    }
+    return ReadSlicesInParallel(full_shape, slice_spec, stored_slices, val);
   }
 
   // The union of the slices in "details" covers "slice_spec".  Performs the
@@ -1148,6 +1389,14 @@ absl::Status BundleReader::GetSliceValue(
       if (!status_.ok()) return status_;
     }
 
+    if (stored_slice_entry.dtype() != full_tensor_entry.dtype()) {
+      return absl::DataLossError(absl::StrCat(
+          "Stored slice dtype ", DataTypeString(stored_slice_entry.dtype()),
+          " for tensor ", full_tensor_key_string,
+          " does not match full tensor dtype ",
+          DataTypeString(full_tensor_entry.dtype())));
+    }
+
     // TODO(zongheng): should we take an OpKernelContext, so that we can call
     // allocate_temp()?  Note that without major refactorings to Saver, it's
     // hard for the caller of the tensor bundle module to allocate these
@@ -1159,12 +1408,20 @@ absl::Status BundleReader::GetSliceValue(
     // same shape.
     TensorShape stored_slice_shape(stored_slice_entry.shape());
     if (stored_slice == slice_spec ||
-        (stored_slice_shape == val->shape() &&
+        (stored_slice_shape == destination_shape &&
          IsFullSlice(stored_slice, stored_slice_shape) &&
          IsFullSlice(slice_spec, stored_slice_shape))) {
       VLOG(1) << "Optimized for common case: directly copying into "
                  "pre-allocated buffer; spec: "
               << slice_spec.DebugString();
+      if (destination_shape.num_elements() > 0 &&
+          stored_slice_shape != destination_shape) {
+        return errors::InvalidArgument("Stored slice shape ",
+                                       stored_slice_shape.DebugString(),
+                                       " for tensor ", full_tensor_key_string,
+                                       " does not match destination shape ",
+                                       destination_shape.DebugString());
+      }
       status_ = GetValue(stored_slice_entry, val);
       return status_;
     }
@@ -1180,11 +1437,27 @@ absl::Status BundleReader::GetSliceValue(
     if (stored_slice_shape != expected_slice_shape) {
       status_ = absl::DataLossError(
           absl::StrCat("Stored slice shape ", stored_slice_shape.DebugString(),
-                       " for tensor ", full_tensor_key,
+                       " for tensor ", full_tensor_key_string,
                        " does not match the expected slice shape ",
                        expected_slice_shape.DebugString(),
                        " derived from full shape ", full_shape.DebugString()));
       return status_;
+    }
+
+    // Partial string/variant slice copying is unsupported. Reject before
+    // constructing a potentially large scratch tensor from stored metadata.
+    if (stored_slice_entry.dtype() == DT_STRING ||
+        stored_slice_entry.dtype() == DT_VARIANT) {
+      return absl::InvalidArgumentError(
+          absl::StrCat("Dtype ", DataTypeString(stored_slice_entry.dtype()),
+                       " not supported."));
+    }
+
+    if (full_shape.dims() > kTensorSliceMaxRank) {
+      return absl::InvalidArgumentError(absl::StrCat(
+          "Partitioned tensor ", full_tensor_key_string, " has rank ",
+          full_shape.dims(), "; slice copying supports at most rank ",
+          kTensorSliceMaxRank));
     }
 
     Tensor stored_slice_tensor(stored_slice_entry.dtype(), stored_slice_shape);
@@ -1196,6 +1469,10 @@ absl::Status BundleReader::GetSliceValue(
     switch (common_dtype) {
 #define HANDLE_COPY(T)                                                 \
   case DataTypeToEnum<T>::value:                                       \
+    if (allocate_destination) {                                        \
+      *val = Tensor(common_dtype, destination_shape);                  \
+      allocate_destination = false;                                    \
+    }                                                                  \
     CHECK(CopyDataFromTensorSliceToTensorSlice(                        \
         full_shape, stored_slice, slice_spec,                          \
         stored_slice_tensor.flat<T>().data(), val->flat<T>().data())); \
@@ -1223,6 +1500,151 @@ absl::Status BundleReader::GetSliceValue(
     }
 #undef HANDLE_COPY
   }
+  if (allocate_destination) {
+    TF_RETURN_IF_ERROR(
+        Tensor::BuildTensor(full_tensor_entry.dtype(), destination_shape, val));
+  }
+  return absl::OkStatus();
+}
+
+absl::Status BundleReader::ReadSlicesInParallel(
+    const TensorShape& full_shape, const TensorSlice& slice_spec,
+    const std::vector<std::pair<TensorSlice, BundleEntryProto>>& stored_slices,
+    Tensor* val) {
+  const DataType dtype = val->dtype();
+  char* const destination = const_cast<char*>(val->tensor_data().data());
+  // GetSliceValue checked that the destination's size fits in int64_t.
+  const int64_t destination_size_bytes =
+      val->NumElements() * DataTypeSize(dtype);
+
+  // If both "slice_spec" and a stored slice are blocks of whole rows, the
+  // stored slice's bytes are one contiguous range of "val": tensors of the
+  // supported types are dense in row-major order, with no padding.
+  const int64_t destination_rows =
+      full_shape.dims() > 0 ? val->shape().dim_size(0) : 0;
+  const bool destination_is_rows =
+      destination_rows > 0 && IsFullAfterFirstDim(slice_spec, full_shape);
+  // Exact, since the destination holds whole rows.
+  const int64_t row_size_bytes =
+      destination_is_rows ? destination_size_bytes / destination_rows : 0;
+  const int64_t destination_first_row =
+      destination_is_rows && !slice_spec.IsFullAt(0) ? slice_spec.start(0) : 0;
+
+  auto read_one = [&](const TensorSlice& stored_slice,
+                      const BundleEntryProto& entry) -> absl::Status {
+    // GetSliceValue checked that entry.size() matches the slice's shape.
+    const TensorShape stored_shape(entry.shape());
+    char* buffer = nullptr;
+    bool read_into_place = false;
+    if (destination_is_rows && stored_shape.dims() > 0 &&
+        IsFullAfterFirstDim(stored_slice, full_shape)) {
+      const int64_t first_row =
+          stored_slice.IsFullAt(0) ? 0 : stored_slice.start(0);
+      if (first_row >= destination_first_row &&
+          first_row + stored_shape.dim_size(0) <=
+              destination_first_row + destination_rows) {
+        // The slice's rows lie within the destination, whose size in bytes
+        // fits in int64_t, so neither of these can overflow.
+        const int64_t offset_bytes =
+            (first_row - destination_first_row) * row_size_bytes;
+        if (entry.size() <= destination_size_bytes - offset_bytes) {
+          buffer = destination + offset_bytes;
+          read_into_place = true;
+        }
+      }
+    }
+    Tensor scratch;
+    if (!read_into_place) {
+      scratch = Tensor(dtype, stored_shape);
+      if (!scratch.IsInitialized()) {
+        return absl::ResourceExhaustedError(absl::StrCat(
+            "Failed to allocate ", entry.size(),
+            " bytes to read a slice of shape ", stored_shape.DebugString()));
+      }
+      buffer = const_cast<char*>(scratch.tensor_data().data());
+    }
+
+    // Opens the shard even for a slice with no bytes, so a missing shard is
+    // still reported.
+    std::unique_ptr<RandomAccessFile> file;
+    TF_RETURN_IF_ERROR(env_->NewRandomAccessFile(
+        DataFilename(prefix_, entry.shard_id(), num_shards_), &file));
+    uint32_t actual_crc32c = 0;  // The checksum of no bytes.
+    if (entry.size() > 0) {
+      absl::string_view result;
+      TF_RETURN_IF_ERROR(file->Read(entry.offset(), result,
+                                    absl::MakeSpan(buffer, entry.size())));
+      if (result.size() != entry.size()) {
+        return absl::DataLossError(absl::StrCat(
+            "Read ", result.size(), " bytes instead of ", entry.size(),
+            " for a slice in shard ", entry.shard_id(), " of ", prefix_));
+      }
+      if (result.data() != buffer) {
+        memmove(buffer, result.data(), entry.size());
+      }
+      actual_crc32c = crc32c::Value(buffer, entry.size());
+    }
+    if (crc32c::Unmask(entry.crc32c()) != actual_crc32c) {
+      return absl::DataLossError(absl::StrCat(
+          "TensorBundle at ", prefix_, " shard ", entry.shard_id(), " (",
+          entry.size(), " bytes): Checksum does not match: stored ",
+          absl::StrFormat("%08u", crc32c::Unmask(entry.crc32c())),
+          " vs. calculated on the restored bytes ", actual_crc32c));
+    }
+    if (read_into_place || entry.size() == 0) return absl::OkStatus();
+
+    // Copies the part of the scratch tensor that "slice_spec" covers.
+    bool copied = false;
+    switch (dtype) {
+#define HANDLE_COPY(T)                                                  \
+  case DataTypeToEnum<T>::value:                                        \
+    copied = CopyDataFromTensorSliceToTensorSlice(                      \
+        full_shape, stored_slice, slice_spec, scratch.flat<T>().data(), \
+        val->flat<T>().data());                                         \
+    break;
+      HANDLE_COPY(float)
+      HANDLE_COPY(double)
+      HANDLE_COPY(int32_t)
+      HANDLE_COPY(uint8_t)
+      HANDLE_COPY(int16_t)
+      HANDLE_COPY(int8_t)
+      HANDLE_COPY(complex64)
+      HANDLE_COPY(complex128)
+      HANDLE_COPY(int64_t)
+      HANDLE_COPY(bool)
+      HANDLE_COPY(qint32)
+      HANDLE_COPY(quint8)
+      HANDLE_COPY(qint8)
+      HANDLE_COPY(bfloat16)
+#undef HANDLE_COPY
+      default:
+        return absl::InvalidArgumentError(
+            absl::StrCat("Dtype ", DataTypeString(dtype), " not supported."));
+    }
+    if (!copied) {
+      return absl::InternalError(
+          absl::StrCat("Stored slice ", stored_slice.DebugString(),
+                       " does not intersect the requested slice ",
+                       slice_spec.DebugString()));
+    }
+    return absl::OkStatus();
+  };
+
+  std::vector<absl::Status> statuses(stored_slices.size());
+  {
+    const int num_threads = static_cast<int>(
+        std::min<size_t>(kMaxFileReadThreads, stored_slices.size()));
+    thread::ThreadPool pool(Env::Default(), "restore_tensor_slices",
+                            num_threads);
+    for (size_t i = 0; i < stored_slices.size(); ++i) {
+      pool.Schedule([&, i]() {
+        statuses[i] = read_one(stored_slices[i].first, stored_slices[i].second);
+      });
+    }
+  }  // Waits for all reads.
+  for (const absl::Status& status : statuses) {
+    TF_RETURN_IF_ERROR(status);
+  }
   return absl::OkStatus();
 }
 
@@ -1236,8 +1658,17 @@ absl::Status BundleReader::LookupDtypeAndShape(absl::string_view key,
                                                TensorShape* shape) {
   BundleEntryProto entry;
   TF_RETURN_IF_ERROR(GetBundleEntryProto(key, &entry));
+  if (!TensorShape::IsValid(entry.shape())) {
+    return absl::DataLossError(absl::StrCat("Invalid tensor shape: ", key, " ",
+                                            entry.shape().ShortDebugString()));
+  }
+  const TensorShape stored_shape(entry.shape());
+  if (entry.slices().empty()) {
+    TF_RETURN_IF_ERROR(ValidateVariableLengthEntrySize(
+        entry, stored_shape.num_elements(), key));
+  }
   *dtype = entry.dtype();
-  *shape = TensorShape(entry.shape());
+  *shape = stored_shape;
   return absl::OkStatus();
 }
 

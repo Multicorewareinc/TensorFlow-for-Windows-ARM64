@@ -22,9 +22,9 @@ limitations under the License.
 #include "xla/hlo/ir/hlo_original_value.h"
 #include "xla/hlo/parser/hlo_parser.h"
 #include "xla/hlo/testlib/hlo_hardware_independent_test_base.h"
+#include "xla/hlo/transforms/call_inliner.h"
 #include "xla/hlo/transforms/simplifiers/algebraic_simplifier.h"
 #include "xla/literal_util.h"
-#include "xla/service/call_inliner.h"
 #include "xla/service/spmd/spmd_partitioner.h"
 #include "xla/shape_util.h"
 #include "xla/xla_data.pb.h"
@@ -222,7 +222,7 @@ TEST_F(OriginalValueRecoveryTableTest,
   constexpr absl::string_view hlo_string = R"hlo(
 // CHECK-NOT: origin_recovery_table
 // CHECK:       ENTRY %[[COMPUTATION:.*]] (param: f32[4]) -> f32[4]
-// CHECK:       parameter(0), sharding={replicated}, origin={{[{]}}{"param_origin"}
+// CHECK:       parameter(0), origin={{[{]}}{"param_origin"}
 // CHECK:       negate(%param), origin={{[{]}}{"negate_origin"}
 
 HloModule test, entry_computation_layout={(f32[4]{0})->f32[4]{0}}, num_partitions=2

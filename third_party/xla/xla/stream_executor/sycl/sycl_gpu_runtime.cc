@@ -46,8 +46,11 @@ absl::Status IsValidDeviceOrdinal(int device_ordinal,
 // Returns true if the oneAPI version is 2024.2 or newer.
 // oneAPI 2024.2 corresponds to __LIBSYCL_MAJOR_VERSION == 7 and
 // __LIBSYCL_MINOR_VERSION == 2.
+// oneAPI 2025.x corresponds to __LIBSYCL_MAJOR_VERSION == 8, and
+// oneAPI 2026.x corresponds to __LIBSYCL_MAJOR_VERSION == 9.
 bool IsOneAPIVersionAtLeast2024_2() {
-  return (__LIBSYCL_MAJOR_VERSION >= 7) && (__LIBSYCL_MINOR_VERSION >= 2);
+  return ((__LIBSYCL_MAJOR_VERSION == 7) && (__LIBSYCL_MINOR_VERSION >= 2)) ||
+         (__LIBSYCL_MAJOR_VERSION >= 8);
 }
 
 absl::Status MemcpyDeviceToHost(::sycl::queue* stream_handle, void* dst_host,
@@ -716,7 +719,7 @@ absl::StatusOr<void*> SyclMallocDevice(int device_ordinal, size_t byte_count) {
                    SyclStreamPool::GetDefaultStream(device_ordinal));
   try {
     // Use the default stream to allocate memory
-    void* ptr = ::sycl::aligned_alloc_device(/*alignment=*/64, byte_count,
+    void* ptr = ::sycl::aligned_alloc_device(kUsmAlignBytes, byte_count,
                                              *stream_handle);
     return ptr;
   } catch (const std::exception& e) {
@@ -737,8 +740,8 @@ absl::StatusOr<void*> SyclMallocHost(int device_ordinal, size_t byte_count) {
                    SyclStreamPool::GetDefaultStream(device_ordinal));
   try {
     // Use the default stream to allocate memory
-    void* ptr = ::sycl::aligned_alloc_host(/*alignment=*/64, byte_count,
-                                           *stream_handle);
+    void* ptr =
+        ::sycl::aligned_alloc_host(kUsmAlignBytes, byte_count, *stream_handle);
     return ptr;
   } catch (const std::exception& e) {
     return absl::InternalError(absl::StrCat(
@@ -758,7 +761,7 @@ absl::StatusOr<void*> SyclMallocShared(int device_ordinal, size_t byte_count) {
                    SyclStreamPool::GetDefaultStream(device_ordinal));
   try {
     // Use the default stream to allocate memory
-    void* ptr = ::sycl::aligned_alloc_shared(/*alignment=*/64, byte_count,
+    void* ptr = ::sycl::aligned_alloc_shared(kUsmAlignBytes, byte_count,
                                              *stream_handle);
     return ptr;
   } catch (const std::exception& e) {

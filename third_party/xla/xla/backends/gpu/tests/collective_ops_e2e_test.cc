@@ -14,6 +14,7 @@ limitations under the License.
 ==============================================================================*/
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -23,10 +24,16 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
+#include <gmock/gmock.h>
 #include "absl/base/nullability.h"
 #include "absl/log/check.h"
+#include "absl/log/globals.h"
 #include "absl/log/log.h"
+#include "absl/log/log_entry.h"
+#include "absl/log/log_sink.h"
+#include "absl/log/log_sink_registry.h"
 #include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
@@ -34,8 +41,8 @@ limitations under the License.
 #include "absl/strings/substitute.h"
 #include "absl/types/span.h"
 #include "xla/array.h"
+#include "xla/backends/gpu/hlo/transforms/collectives/collective_domain.h"
 #include "xla/backends/gpu/tests/collective_ops_e2e_test_base.h"
-#include "xla/backends/gpu/transforms/collectives/collective_domain.h"
 #include "xla/error_spec.h"
 #include "xla/hlo/ir/hlo_casting_utils.h"
 #include "xla/hlo/ir/hlo_computation.h"
@@ -48,6 +55,7 @@ limitations under the License.
 #include "xla/hlo/testlib/pattern_matcher_gmock.h"
 #include "xla/hlo/testlib/verified_hlo_module.h"
 #include "xla/hlo/utils/hlo_matchers.h"
+#include "xla/layout.h"
 #include "xla/literal.h"
 #include "xla/literal_util.h"
 #include "xla/service/gpu/backend_configs.pb.h"
@@ -59,9 +67,7 @@ limitations under the License.
 #include "xla/stream_executor/device_description.h"
 #include "xla/tests/literal_test_util.h"
 #include "xla/tests/test_utils.h"
-#include "xla/tsl/lib/core/status_test_util.h"
 #include "xla/tsl/platform/status_matchers.h"
-#include "xla/tsl/platform/statusor.h"
 #include "xla/tsl/platform/test.h"
 #include "xla/types.h"
 #include "xla/xla.pb.h"
@@ -162,15 +168,14 @@ class CollectiveOpsTestE2E : public CollectiveOpsE2ETestBase {
     HloModuleConfig config = GetModuleConfigForTest(
         /*replica_count=*/kNumReplicas, /*num_partitions=*/kNumPartitions);
     config.set_debug_options(options);
-    TF_ASSERT_OK_AND_ASSIGN(auto module,
-                            ParseAndReturnVerifiedModule(hlo_text, config));
+    ASSERT_OK_AND_ASSIGN(auto module,
+                         ParseAndReturnVerifiedModule(hlo_text, config));
 
-    TF_ASSERT_OK_AND_ASSIGN(auto executable,
-                            CreateExecutable(std::move(module),
-                                             /*run_hlo_passes=*/true));
-    TF_ASSERT_OK_AND_ASSIGN(
-        const HloModule* const hlo_module,
-        test_runner().HloModuleFromWrapped(executable.get()));
+    ASSERT_OK_AND_ASSIGN(auto executable,
+                         CreateExecutable(std::move(module),
+                                          /*run_hlo_passes=*/true));
+    ASSERT_OK_AND_ASSIGN(const HloModule* const hlo_module,
+                         test_runner().HloModuleFromWrapped(executable.get()));
     std::vector<HloInstruction*> gemm_ops =
         FindInstructions(hlo_module, HloOpcode::kCustomCall);
     for (HloInstruction* gemm_op : gemm_ops) {
@@ -190,6 +195,21 @@ class AsyncCollectiveOps
             /*enable_symmetric_buffer=*/std::get<1>(GetParam()),
             /*memory_size=*/8 * kGB,
             /*collectives_memory_size=*/std::get<1>(GetParam()) ? 8 * kGB : 0) {
+  }
+
+ protected:
+  void SetUp() override {
+    CollectiveOpsWithFlagsBase::SetUp();
+    if (!IsHopperAndHigher() && enable_symmetric_buffer_) {
+      GTEST_SKIP() << "Test requires Hopper or higher";
+    }
+  }
+
+  DebugOptions GetDebugOptionsForTest() const override {
+    DebugOptions debug_options =
+        CollectiveOpsWithFlagsBase::GetDebugOptionsForTest();
+    debug_options.set_xla_gpu_experimental_emit_collective_reduce(true);
+    return debug_options;
   }
 };
 
@@ -283,6 +303,9 @@ class CollectivesModeOps
     }
     debug_options.set_xla_gpu_collective_permute_mode(collectives_mode_);
     debug_options.set_xla_gpu_all_gather_mode(collectives_mode_);
+    if (RequiresCollectiveMemory()) {
+      debug_options.set_xla_gpu_experimental_nccl_window_symmetric(true);
+    }
     return debug_options;
   }
 
@@ -342,11 +365,11 @@ TEST_P(AsyncCollectiveOps, AsyncAllReduce) {
 
   const bool enable_async_all_reduce = enable_async_;
 
-  TF_ASSERT_OK_AND_ASSIGN(
-      auto module, ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
 
   const HloModule* hlo_module = execution_result.optimized_module;
   if (enable_async_all_reduce) {
@@ -461,11 +484,11 @@ TEST_P(AsyncCollectiveOps, AsyncCollectiveBroadcast) {
       << device_count() << " available)";
 
   const bool enable_async_collective_broadcast = enable_async_;
-  TF_ASSERT_OK_AND_ASSIGN(
-      auto module, ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
 
   const HloModule* hlo_module = execution_result.optimized_module;
   if (enable_async_collective_broadcast) {
@@ -513,13 +536,13 @@ TEST_P(AsyncCollectiveOps, AsyncCollectiveBroadcastDynamicRoot) {
   // (root rank -> broadcast value seen by every replica).
   for (const auto& [root_rank, expected] :
        std::vector<std::pair<int, uint32_t>>{{0, 10}, {1, 11}}) {
-    TF_ASSERT_OK_AND_ASSIGN(
+    ASSERT_OK_AND_ASSIGN(
         auto module,
         ParseAndReturnVerifiedModule(
             absl::Substitute(kModuleTemplate, root_rank), kNumReplicas));
 
-    TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                            ExecuteReplicated(std::move(module)));
+    ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                         ExecuteReplicated(std::move(module)));
 
     const HloModule* hlo_module = execution_result.optimized_module;
     if (enable_async_) {
@@ -549,6 +572,113 @@ TEST_P(AsyncCollectiveOps, AsyncCollectiveBroadcastDynamicRoot) {
   }
 }
 
+TEST_P(AsyncCollectiveOps, AsyncCollectiveReduce) {
+  // collective-reduce reduces across the replica group and writes the result
+  // only to the root rank (rank 0 of the group by default), unlike all-reduce.
+  const absl::string_view kModuleStr = R"(
+  HloModule test
+  apply_op {
+    x = u32[] parameter(0)
+    y = u32[] parameter(1)
+    ROOT apply_op = u32[] add(x, y)
+  }
+  ENTRY test_computation {
+    id = u32[] replica-id()
+    one = u32[] constant(1)
+    val = u32[] add(id, one)
+    ROOT cr = u32[] collective-reduce(val), replica_groups={{0, 1}},
+        to_apply=apply_op
+  }
+  )";
+  const int64_t kNumReplicas = 2;
+  ASSERT_GE(device_count(), kNumReplicas)
+      << "Test requires at least " << kNumReplicas << " devices ("
+      << device_count() << " available)";
+
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
+
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
+
+  const HloModule* hlo_module = execution_result.optimized_module;
+  if (enable_async_) {
+    const HloInstruction* cr_start =
+        FindCollectiveStart(hlo_module, HloOpcode::kCollectiveReduce);
+    const HloInstruction* cr_done =
+        FindCollectiveDone(hlo_module, HloOpcode::kCollectiveReduce);
+    EXPECT_THAT(cr_start, NotNull());
+    EXPECT_THAT(cr_done, NotNull());
+  } else {
+    EXPECT_THAT(FindInstruction(hlo_module, HloOpcode::kCollectiveReduce),
+                NotNull());
+  }
+
+  const std::vector<Literal>& results = execution_result.results;
+  ASSERT_EQ(results.size(), kNumReplicas);
+  // Sum of (replica_id + 1) over replicas {0, 1} = 1 + 2 = 3, written to the
+  // root rank (replica 0). Non-root outputs are left undefined by the reduce.
+  LiteralTestUtil::ExpectR0Equal<uint32_t>(3, results[0]);
+}
+
+TEST_P(AsyncCollectiveOps, AsyncCollectiveReduceDynamicRoot) {
+  // The reduce root is supplied at run time by the trailing S32 operand. With
+  // `replica_groups={{0, 1}}` a static reduce would write to replica 0, so
+  // selecting root rank 1 at run time proves the root is chosen dynamically.
+  const absl::string_view kModuleStr = R"(
+  HloModule test
+  apply_op {
+    x = u32[] parameter(0)
+    y = u32[] parameter(1)
+    ROOT apply_op = u32[] add(x, y)
+  }
+  ENTRY test_computation {
+    id = u32[] replica-id()
+    one = u32[] constant(1)
+    val = u32[] add(id, one)
+    p = u32[2] broadcast(val), dimensions={}
+    root = s32[1] constant({1})
+    ROOT cr = u32[2] collective-reduce(p, root), replica_groups={{0, 1}},
+        to_apply=apply_op, has_dynamic_root=true
+  }
+  )";
+  const int64_t kNumReplicas = 2;
+  ASSERT_GE(device_count(), kNumReplicas)
+      << "Test requires at least " << kNumReplicas << " devices ("
+      << device_count() << " available)";
+
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
+
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
+
+  const HloModule* hlo_module = execution_result.optimized_module;
+  if (enable_async_) {
+    const HloInstruction* cr_start =
+        FindCollectiveStart(hlo_module, HloOpcode::kCollectiveReduce);
+    EXPECT_THAT(cr_start, NotNull());
+    if (cr_start != nullptr) {
+      EXPECT_TRUE(Cast<HloCollectiveReduceInstruction>(
+                      cr_start->async_wrapped_instruction())
+                      ->has_dynamic_root());
+    }
+  } else {
+    const HloInstruction* cr_sync =
+        FindInstruction(hlo_module, HloOpcode::kCollectiveReduce);
+    EXPECT_THAT(cr_sync, NotNull());
+    if (cr_sync != nullptr) {
+      EXPECT_TRUE(
+          Cast<HloCollectiveReduceInstruction>(cr_sync)->has_dynamic_root());
+    }
+  }
+
+  const std::vector<Literal>& results = execution_result.results;
+  ASSERT_EQ(results.size(), kNumReplicas);
+  // Reduced sum (3) is written to the runtime-selected root rank (replica 1).
+  LiteralTestUtil::ExpectR1Equal<uint32_t>({3, 3}, results[1]);
+}
+
 TEST_P(CollectivesModeOps, AllGather) {
   const absl::string_view kModuleStr = R"(
   HloModule test
@@ -566,11 +696,11 @@ TEST_P(CollectivesModeOps, AllGather) {
       << "Test requires at least " << kNumReplicas << " devices ("
       << device_count() << " available)";
 
-  TF_ASSERT_OK_AND_ASSIGN(
-      auto module, ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
 
   const HloModule* hlo_module = execution_result.optimized_module;
   if (enable_async()) {
@@ -613,11 +743,11 @@ TEST_P(CollectivesModeOps, AllGatherMixedTypes) {
       << "Test requires at least " << kNumReplicas << " devices ("
       << device_count() << " available)";
 
-  TF_ASSERT_OK_AND_ASSIGN(
-      auto module, ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
 
   const HloModule* hlo_module = execution_result.optimized_module;
   if (enable_async()) {
@@ -761,11 +891,11 @@ TEST_P(CollectivesModeOps, CollectivePermute) {
       << "Test requires at least " << kNumReplicas << " devices ("
       << device_count() << " available)";
 
-  TF_ASSERT_OK_AND_ASSIGN(
-      auto module, ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
 
   const HloModule* hlo_module = execution_result.optimized_module;
   if (enable_async()) {
@@ -803,16 +933,16 @@ TEST_P(CollectivesModeOps, CollectivePermuteOnParameters) {
       << "Test requires at least " << kNumReplicas << " devices ("
       << device_count() << " available)";
 
-  TF_ASSERT_OK_AND_ASSIGN(
-      auto module, ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
 
   // Replica 0 gets {10, 10}, replica 1 gets {11, 11}.
   auto arg0 = LiteralUtil::CreateR1<uint32_t>({10, 10});
   auto arg1 = LiteralUtil::CreateR1<uint32_t>({11, 11});
   std::vector<std::vector<Literal*>> args = {{&arg0}, {&arg1}};
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module), args));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module), args));
 
   const std::vector<Literal>& results = execution_result.results;
   ASSERT_EQ(results.size(), kNumReplicas);
@@ -838,11 +968,11 @@ TEST_P(CollectivesModeOps, CombinedCollectivePermute) {
   )";
   const int64_t kNumReplicas = 2;
 
-  TF_ASSERT_OK_AND_ASSIGN(
-      auto module, ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
 
   const HloModule* hlo_module = execution_result.optimized_module;
   if (enable_async()) {
@@ -885,10 +1015,10 @@ TEST_P(CollectivesModeOps, CollectivePermuteCombiner) {
                  << device_count() << " available)";
   }
 
-  TF_ASSERT_OK_AND_ASSIGN(
-      auto module, ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
 
   const HloModule* hlo_module = execution_result.optimized_module;
   if (enable_async()) {
@@ -958,8 +1088,8 @@ TEST_F(CollectiveOpsTestE2E, CollectiveGroupAllReduceDifferentReplicaGroups) {
 
   HloModuleConfig config =
       GetModuleConfigForTest(/*replica_count=*/kNumReplicas);
-  TF_ASSERT_OK_AND_ASSIGN(auto module,
-                          ParseAndReturnVerifiedModule(kModuleStr, config));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, config));
 
   std::vector<Literal> all_args;
   std::vector<Literal> pair_args;
@@ -979,8 +1109,8 @@ TEST_F(CollectiveOpsTestE2E, CollectiveGroupAllReduceDifferentReplicaGroups) {
     args[replica] = {&all_args[replica], &pair_args[replica]};
   }
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module), args));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module), args));
 
   std::vector<Literal>& results = execution_result.results;
   ASSERT_EQ(results.size(), kNumReplicas);
@@ -1177,11 +1307,11 @@ TEST_P(AsyncCollectiveOps, AsyncReduceScatter) {
       << device_count() << " available)";
 
   const bool enable_async_reduce_scatter = enable_async_;
-  TF_ASSERT_OK_AND_ASSIGN(
-      auto module, ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
 
   const HloModule* hlo_module = execution_result.optimized_module;
   if (enable_async_reduce_scatter) {
@@ -1222,11 +1352,11 @@ TEST_P(AsyncCollectiveOps, AsyncAllToAllWithSplitDim) {
       << device_count() << " available)";
 
   const bool enable_async_all_to_all = enable_async_;
-  TF_ASSERT_OK_AND_ASSIGN(
-      auto module, ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
 
   const HloModule* hlo_module = execution_result.optimized_module;
   if (enable_async_all_to_all) {
@@ -1266,10 +1396,10 @@ TEST_F(CollectiveOpsTestE2E, AsyncAllToAllMemCpyWithSplitDim) {
       GetModuleConfigForTest(/*replica_count=*/kNumReplicas);
   config.mutable_debug_options().set_xla_gpu_use_memcpy_local_p2p(true);
 
-  TF_ASSERT_OK_AND_ASSIGN(auto module,
-                          ParseAndReturnVerifiedModule(kModuleStr, config));
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, config));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
 
   const HloModule* executable_module = execution_result.optimized_module;
   // Verify that the all-to-all is not decomposed into a tuple all-to-all.
@@ -1310,11 +1440,11 @@ TEST_P(AsyncCollectiveOps, AsyncAllToAllWithoutSplitDim) {
       << device_count() << " available)";
 
   const bool enable_async_all_to_all = enable_async_;
-  TF_ASSERT_OK_AND_ASSIGN(
-      auto module, ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
 
   const HloModule* hlo_module = execution_result.optimized_module;
   if (enable_async_all_to_all) {
@@ -1362,11 +1492,11 @@ TEST_P(AsyncCollectiveOps, AsyncAllToAllMemCpyWithoutSplitDim) {
       GetModuleConfigForTest(/*replica_count=*/kNumReplicas);
   config.mutable_debug_options().set_xla_gpu_use_memcpy_local_p2p(true);
 
-  TF_ASSERT_OK_AND_ASSIGN(auto module,
-                          ParseAndReturnVerifiedModule(kModuleStr, config));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, config));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
   const std::vector<Literal>& results = execution_result.results;
   ASSERT_EQ(results.size(), kNumReplicas);
   LiteralTestUtil::ExpectR1Equal<uint32_t>({10, 15, 11, 16}, results[0]);
@@ -1390,11 +1520,11 @@ TEST_P(AsyncCollectiveOps, AsyncAllToAllNumberOfElementsLargerThanInt32Max) {
       << device_count() << " available)";
 
   const bool enable_async_all_to_all = enable_async_;
-  TF_ASSERT_OK_AND_ASSIGN(
-      auto module, ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
 
   const HloModule* hlo_module = execution_result.optimized_module;
   if (enable_async_all_to_all) {
@@ -1451,11 +1581,11 @@ ENTRY entry {
       << "Test requires at least " << kNumReplicas << " devices ("
       << device_count() << " available)";
 
-  TF_ASSERT_OK_AND_ASSIGN(
-      auto module, ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
 
   const HloModule* hlo_module = execution_result.optimized_module;
   const bool enable_async_ragged_all_to_all = enable_async_;
@@ -1513,11 +1643,11 @@ TEST_P(AsyncMemcpyCollectiveOps, AsyncAllToAllMultipleReplicaGroups) {
 
   HloModuleConfig config =
       GetModuleConfigForTest(/*replica_count=*/kNumReplicas);
-  TF_ASSERT_OK_AND_ASSIGN(auto module,
-                          ParseAndReturnVerifiedModule(kModuleStr, config));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, config));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
   const std::vector<Literal>& results = execution_result.results;
   ASSERT_EQ(results.size(), kNumReplicas);
   LiteralTestUtil::ExpectR1Equal<uint32_t>({10, 13}, results[0]);
@@ -1545,11 +1675,11 @@ TEST_P(AsyncMemcpyCollectiveOps, AsyncAllToAllDegenerateWithSplitDim) {
 
   HloModuleConfig config =
       GetModuleConfigForTest(/*replica_count=*/kNumReplicas);
-  TF_ASSERT_OK_AND_ASSIGN(auto module,
-                          ParseAndReturnVerifiedModule(kModuleStr, config));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, config));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
   const std::vector<Literal>& results = execution_result.results;
   ASSERT_EQ(results.size(), kNumReplicas);
   LiteralTestUtil::ExpectR1Equal<uint32_t>({10, 20}, results[0]);
@@ -1576,11 +1706,11 @@ TEST_P(AsyncMemcpyCollectiveOps, AsyncAllToAllDegenerateWithoutSplitDim) {
 
   HloModuleConfig config =
       GetModuleConfigForTest(/*replica_count=*/kNumReplicas);
-  TF_ASSERT_OK_AND_ASSIGN(auto module,
-                          ParseAndReturnVerifiedModule(kModuleStr, config));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, config));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
   const std::vector<Literal>& results = execution_result.results;
   ASSERT_EQ(results.size(), kNumReplicas);
   LiteralTestUtil::ExpectR1Equal<uint32_t>({10, 20}, results[0]);
@@ -1610,11 +1740,11 @@ TEST_P(MemcpyCollectiveOps, AllToAll8Gpus) {
 
   HloModuleConfig config =
       GetModuleConfigForTest(/*replica_count=*/kNumReplicas);
-  TF_ASSERT_OK_AND_ASSIGN(auto module,
-                          ParseAndReturnVerifiedModule(kModuleStr, config));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, config));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
   const std::vector<Literal>& results = execution_result.results;
 
   Array<uint32_t> expected({16});
@@ -1752,11 +1882,11 @@ TEST_P(CollectivesModeOps, CollectivePermuteInWhileLoop) {
   ASSERT_GE(device_count(), kNumReplicas)
       << "Test requires at least " << kNumReplicas << " devices";
 
-  TF_ASSERT_OK_AND_ASSIGN(
-      auto module, ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
 
   // Trace through 4 iterations with replica 0 (r=0) and replica 1 (r=1):
   //   Init:  r0=[10,10]  r1=[11,11]
@@ -1819,11 +1949,11 @@ TEST_P(CollectivesModeOps, CombinedCollectivePermuteInWhileLoop) {
   ASSERT_GE(device_count(), kNumReplicas)
       << "Test requires at least " << kNumReplicas << " devices";
 
-  TF_ASSERT_OK_AND_ASSIGN(
-      auto module, ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
 
   // 4 iterations of pure swap (even number → back to original):
   //   Init:  r0=[10,10],[10.0,10.0]  r1=[11,11],[11.0,11.0]
@@ -1836,6 +1966,197 @@ TEST_P(CollectivesModeOps, CombinedCollectivePermuteInWhileLoop) {
   LiteralTestUtil::ExpectR1Equal<float>({10.0, 10.0}, r0[1]);
   LiteralTestUtil::ExpectR1Equal<uint32_t>({11, 11}, r1[0]);
   LiteralTestUtil::ExpectR1Equal<float>({11.0, 11.0}, r1[1]);
+}
+
+// Collectives and compute in a while loop under explicit launch ordering.
+TEST_F(CollectiveOpsTestE2E, ExplicitLaunchOrderingWhileLoopWithCollectives) {
+  const absl::string_view kModuleStr = R"(
+  HloModule test
+
+  add {
+    x = u32[] parameter(0)
+    y = u32[] parameter(1)
+    ROOT sum = u32[] add(x, y)
+  }
+
+  body {
+    param = (u32[], u32[2]) parameter(0)
+    i = u32[] get-tuple-element(param), index=0
+    data = u32[2] get-tuple-element(param), index=1
+    replica = u32[] replica-id()
+    replica_bcast = u32[2] broadcast(replica), dimensions={}
+    shifted = u32[2] add(data, replica_bcast)
+    reduced = u32[2] all-reduce(shifted), replica_groups={{0,1}}, to_apply=add
+    weighted = u32[2] multiply(data, replica_bcast)
+    weighted_twice = u32[4] concatenate(weighted, weighted), dimensions={0}
+    permuted = u32[2] collective-permute(shifted), source_target_pairs={{0,1},{1,0}}
+    mixed = u32[2] add(permuted, reduced)
+    gathered = u32[4] all-gather(mixed), dimensions={0}, replica_groups={{0,1}}
+    gathered_weighted = u32[8] all-gather(weighted_twice), dimensions={0}, replica_groups={{0,1}}
+    sliced = u32[2] slice(gathered), slice={[1:3]}
+    floor = u32[2] slice(gathered_weighted), slice={[4:6]}
+    next = u32[2] maximum(sliced, floor)
+    one = u32[] constant(1)
+    i_next = u32[] add(i, one)
+    ROOT tuple = (u32[], u32[2]) tuple(i_next, next)
+  }
+
+  cond {
+    param = (u32[], u32[2]) parameter(0)
+    i = u32[] get-tuple-element(param), index=0
+    limit = u32[] constant(4)
+    ROOT lt = pred[] compare(i, limit), direction=LT
+  }
+
+  ENTRY test_computation {
+    zero = u32[] constant(0)
+    init_data = u32[2] broadcast(zero), dimensions={}
+    init = (u32[], u32[2]) tuple(zero, init_data)
+    loop = (u32[], u32[2]) while(init), condition=cond, body=body
+    ROOT result = u32[2] get-tuple-element(loop), index=1
+  }
+  )";
+  const int64_t kNumReplicas = 2;
+  ASSERT_GE(device_count(), kNumReplicas)
+      << "Test requires at least " << kNumReplicas << " devices";
+
+  HloModuleConfig config =
+      GetModuleConfigForTest(/*replica_count=*/kNumReplicas);
+  config.mutable_debug_options()
+      .set_xla_gpu_experimental_explicit_launch_ordering(true);
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, config));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
+
+  // Each iteration adds the replica id to data, all-reduces that, permutes it
+  // to the other replica, adds both, all-gathers, keeps elements 1 and 2 but at
+  // least data times replica id from a larger second all-gather, combined too.
+  const std::vector<Literal>& results = execution_result.results;
+  ASSERT_EQ(results.size(), kNumReplicas);
+  LiteralTestUtil::ExpectR1Equal<uint32_t>({50, 70}, results[0]);
+  LiteralTestUtil::ExpectR1Equal<uint32_t>({50, 70}, results[1]);
+}
+
+// The members of a collectives group each record a launch event.
+TEST_F(CollectiveOpsTestE2E, ExplicitLaunchOrderingCollectivesGroup) {
+  const absl::string_view kModuleStr = R"(
+  HloModule collective_group_repro, replica_count=2
+  add {
+    lhs = f32[] parameter(0)
+    rhs = f32[] parameter(1)
+    ROOT sum = f32[] add(lhs, rhs)
+  }
+  grouped_collectives {
+    p0 = f32[16] parameter(0)
+    p1 = f32[16] parameter(1)
+    ar = f32[16] all-reduce(p0), replica_groups={{0,1}}, to_apply=add
+    ag = f32[32] all-gather(p1), dimensions={0}, replica_groups={{0,1}}
+    ROOT out = (f32[16], f32[32]) tuple(ar, ag)
+  }
+  ENTRY main {
+    p0 = f32[16] parameter(0)
+    p1 = f32[16] parameter(1)
+    start = ((f32[16], f32[16]), (f32[16], f32[32])) async-start(p0, p1),
+      calls=grouped_collectives, frontend_attributes={_collectives_group=""}
+    ROOT done = (f32[16], f32[32]) async-done(start)
+  }
+  )";
+  ASSERT_GE(device_count(), 2);
+  HloModuleConfig config = GetModuleConfigForTest(/*replica_count=*/2);
+  config.mutable_debug_options()
+      .set_xla_gpu_experimental_explicit_launch_ordering(true);
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, config));
+
+  Literal ones = LiteralUtil::CreateFull<float>({16}, 1);
+  std::vector<std::vector<Literal*>> args(2, {&ones, &ones});
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module), args));
+  ASSERT_EQ(execution_result.results.size(), 2);
+  for (Literal& result : execution_result.results) {
+    std::vector<Literal> parts = result.DecomposeTuple();
+    LiteralTestUtil::ExpectR1Equal<float>(std::vector<float>(16, 2), parts[0]);
+    LiteralTestUtil::ExpectR1Equal<float>(std::vector<float>(32, 1), parts[1]);
+  }
+}
+
+// A collective inside a command buffer cannot record a launch event.
+TEST_F(CollectiveOpsTestE2E,
+       ExplicitLaunchOrderingRejectsCollectivesInCommandBuffers) {
+  using ::testing::HasSubstr;
+  const absl::string_view kModuleStr = R"(
+  HloModule test
+
+  add {
+    x = u32[] parameter(0)
+    y = u32[] parameter(1)
+    ROOT sum = u32[] add(x, y)
+  }
+
+  ENTRY test_computation {
+    replica = u32[] replica-id()
+    data = u32[2] broadcast(replica), dimensions={}
+    reduced = u32[2] all-reduce(data), replica_groups={{0,1}}, to_apply=add
+    ROOT doubled = u32[2] add(reduced, reduced)
+  }
+  )";
+  const int64_t kNumReplicas = 2;
+  ASSERT_GE(device_count(), kNumReplicas)
+      << "Test requires at least " << kNumReplicas << " devices";
+
+  HloModuleConfig config =
+      GetModuleConfigForTest(/*replica_count=*/kNumReplicas);
+  DebugOptions& debug_options = config.mutable_debug_options();
+  debug_options.set_xla_gpu_experimental_explicit_launch_ordering(true);
+  debug_options.add_xla_gpu_enable_command_buffer(DebugOptions::COLLECTIVES);
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, config));
+  EXPECT_THAT(ExecuteReplicated(std::move(module)).status(),
+              absl_testing::StatusIs(absl::StatusCode::kInvalidArgument,
+                                     HasSubstr("command buffer")));
+}
+
+// Explicit launch ordering leaves collective kernels outside command buffers
+// even though COLLECTIVES_KERNEL is enabled by default.
+TEST_F(CollectiveOpsTestE2E,
+       ExplicitLaunchOrderingWithDefaultCommandBufferCollectivesKernel) {
+  const absl::string_view kModuleStr = R"(
+  HloModule test
+
+  add {
+    x = u32[] parameter(0)
+    y = u32[] parameter(1)
+    ROOT sum = u32[] add(x, y)
+  }
+
+  ENTRY test_computation {
+    replica = u32[] replica-id()
+    data = u32[2] broadcast(replica), dimensions={}
+    reduced = u32[2] all-reduce(data), replica_groups={{0,1}}, to_apply=add
+    ROOT doubled = u32[2] add(reduced, reduced)
+  }
+  )";
+  const int64_t kNumReplicas = 2;
+  ASSERT_GE(device_count(), kNumReplicas)
+      << "Test requires at least " << kNumReplicas << " devices";
+
+  HloModuleConfig config =
+      GetModuleConfigForTest(/*replica_count=*/kNumReplicas);
+  DebugOptions& debug_options = config.mutable_debug_options();
+  debug_options.set_xla_gpu_experimental_explicit_launch_ordering(true);
+  debug_options.add_xla_gpu_experimental_use_collective_kernels(
+      DebugOptions::COLLECTIVE_KERNEL_ALL_REDUCE);
+  debug_options.set_xla_gpu_graph_min_graph_size(1);
+
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, config));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
+  const std::vector<Literal>& results = execution_result.results;
+  ASSERT_EQ(results.size(), kNumReplicas);
+  LiteralTestUtil::ExpectR1Equal<uint32_t>({2, 2}, results[0]);
+  LiteralTestUtil::ExpectR1Equal<uint32_t>({2, 2}, results[1]);
 }
 
 INSTANTIATE_TEST_SUITE_P(AsyncCollectiveOps, AsyncCollectiveOps,
@@ -1941,10 +2262,10 @@ TEST_F(CollectiveOpsTestE2E, WhileLoopReduceScatterCodeMotion) {
   config.mutable_debug_options()
       .set_xla_gpu_enable_while_loop_reduce_scatter_code_motion(true);
 
-  TF_ASSERT_OK_AND_ASSIGN(auto module,
-                          ParseAndReturnVerifiedModule(kModuleStr, config));
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, config));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
 
   const HloModule* executable_module = execution_result.optimized_module;
 
@@ -1987,11 +2308,11 @@ TEST_F(CollectiveOpsTestE2E, NoAllToAllDecomposition) {
 
   HloModuleConfig config =
       GetModuleConfigForTest(/*replica_count=*/kNumReplicas);
-  TF_ASSERT_OK_AND_ASSIGN(auto module,
-                          ParseAndReturnVerifiedModule(kModuleStr, config));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, config));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
   const HloModule* executable_module = execution_result.optimized_module;
 
   // Verify that the all-to-all is not decomposed into a tuple all-to-all.
@@ -2035,14 +2356,14 @@ TEST_F(CollectiveOpsTestE2E, NoAsyncCollectives) {
       "gpu-convert-async-collectives-to-sync");
   config.mutable_debug_options().add_xla_gpu_disable_async_collectives(
       DebugOptions::ALLCOLLECTIVES);
-  TF_ASSERT_OK_AND_ASSIGN(auto module,
-                          ParseAndReturnVerifiedModule(kModuleStr, config));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, config));
 
-  TF_ASSERT_OK_AND_ASSIGN(auto executable,
-                          CreateExecutable(std::move(module),
-                                           /*run_hlo_passes=*/true));
-  TF_ASSERT_OK_AND_ASSIGN(const HloModule* const executable_module,
-                          test_runner().HloModuleFromWrapped(executable.get()));
+  ASSERT_OK_AND_ASSIGN(auto executable,
+                       CreateExecutable(std::move(module),
+                                        /*run_hlo_passes=*/true));
+  ASSERT_OK_AND_ASSIGN(const HloModule* const executable_module,
+                       test_runner().HloModuleFromWrapped(executable.get()));
 
   // Verify that the all-to-all is a sync collective.
   const HloInstruction* all_to_all =
@@ -2073,10 +2394,10 @@ TEST_F(CollectiveOpsTestE2E, HostMemoryOffloadingWithDonation) {
   config.mutable_debug_options().set_xla_gpu_enable_host_memory_offloading(
       true);
 
-  TF_ASSERT_OK_AND_ASSIGN(auto module,
-                          ParseAndReturnUnverifiedModule(kModuleStr, config));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnUnverifiedModule(kModuleStr, config));
 
-  TF_ASSERT_OK(module->input_output_alias_config().SetUpAlias(
+  ASSERT_OK(module->input_output_alias_config().SetUpAlias(
       /*output_index=*/{},
       /*param_number=*/0,
       /*param_index=*/{},
@@ -2123,8 +2444,8 @@ class CollectiveOpsTestE2EWindowedNonWindowed : public CollectiveOpsTestE2E {
     }
 
     // Run with reference config.
-    TF_ASSERT_OK_AND_ASSIGN(auto ref_module,
-                            ParseAndReturnVerifiedModule(hlo_text, config));
+    ASSERT_OK_AND_ASSIGN(auto ref_module,
+                         ParseAndReturnVerifiedModule(hlo_text, config));
     ASSERT_OK_AND_ASSIGN(auto ref_executable,
                          CreateExecutable(std::move(ref_module),
                                           /*run_hlo_passes=*/true));
@@ -2149,12 +2470,11 @@ class CollectiveOpsTestE2EWindowedNonWindowed : public CollectiveOpsTestE2E {
     debug_options.set_xla_gpu_multi_streamed_windowed_einsum(true);
     debug_options.set_xla_gpu_experimental_enable_alltoall_windowed_einsum(
         enable_a2a_rewrite);
-    TF_ASSERT_OK_AND_ASSIGN(auto module,
-                            ParseAndReturnVerifiedModule(hlo_text, config));
+    ASSERT_OK_AND_ASSIGN(auto module,
+                         ParseAndReturnVerifiedModule(hlo_text, config));
 
-    TF_ASSERT_OK_AND_ASSIGN(
-        ExecutionResult execution_result,
-        ExecuteReplicated(std::move(module), ref_fake_ptrs));
+    ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                         ExecuteReplicated(std::move(module), ref_fake_ptrs));
     const std::vector<Literal>& results = execution_result.results;
     ASSERT_EQ(results.size(), kNumPartitions);
 
@@ -2198,11 +2518,11 @@ TEST_F(CollectiveOpsTestE2E, CollectiveMultiStreaming) {
   HloModuleConfig config =
       GetModuleConfigForTest(/*replica_count=*/kNumReplicas);
   config.set_debug_options(debug_options);
-  TF_ASSERT_OK_AND_ASSIGN(auto module,
-                          ParseAndReturnVerifiedModule(kModuleStr, config));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, config));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
   const HloModule* executable_module = execution_result.optimized_module;
   ASSERT_NE(executable_module, nullptr);
   ASSERT_TRUE(executable_module->has_schedule());
@@ -2790,16 +3110,16 @@ class CollectiveOpsTestE2EPipelinedNonPipelined : public CollectiveOpsTestE2E {
 
     HloModuleConfig config =
         GetModuleConfigForTest(kNumReplicas, kNumPartitions);
-    TF_ASSERT_OK_AND_ASSIGN(auto module,
-                            ParseAndReturnVerifiedModule(hlo_string, config));
+    ASSERT_OK_AND_ASSIGN(auto module,
+                         ParseAndReturnVerifiedModule(hlo_string, config));
     auto fake_arguments = xla::MakeFakeArguments(module.get()).value();
     std::vector<Literal*> fake_ptrs(fake_arguments.size());
     for (int i = 0; i < fake_arguments.size(); ++i) {
       fake_ptrs[i] = &fake_arguments[i];
     }
 
-    TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                            ExecuteReplicated(std::move(module), fake_ptrs));
+    ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                         ExecuteReplicated(std::move(module), fake_ptrs));
     const std::vector<Literal>& results = execution_result.results;
     ASSERT_EQ(results.size(), kNumPartitions);
 
@@ -2813,15 +3133,15 @@ class CollectiveOpsTestE2EPipelinedNonPipelined : public CollectiveOpsTestE2E {
     ref_opts.set_xla_gpu_pipeline_reduce_scatter(
         DebugOptions::COLLECTIVE_PIPELINING_MODE_OFF);
 
-    TF_ASSERT_OK_AND_ASSIGN(
-        auto ref_module, ParseAndReturnVerifiedModule(hlo_string, ref_config));
+    ASSERT_OK_AND_ASSIGN(auto ref_module,
+                         ParseAndReturnVerifiedModule(hlo_string, ref_config));
     auto fake_ref_arguments = xla::MakeFakeArguments(ref_module.get()).value();
     std::vector<Literal*> ref_fake_ptrs(fake_ref_arguments.size());
     for (int i = 0; i < fake_ref_arguments.size(); ++i) {
       ref_fake_ptrs[i] = &fake_ref_arguments[i];
     }
 
-    TF_ASSERT_OK_AND_ASSIGN(
+    ASSERT_OK_AND_ASSIGN(
         ExecutionResult ref_execution_result,
         ExecuteReplicated(std::move(ref_module), ref_fake_ptrs));
     const std::vector<Literal>& ref_results = ref_execution_result.results;
@@ -3025,11 +3345,11 @@ ENTRY entry {
       << "Test requires at least " << kNumReplicas * kNumPartitions
       << " devices (" << device_count() << " available)";
 
-  TF_ASSERT_OK_AND_ASSIGN(
+  ASSERT_OK_AND_ASSIGN(
       auto module, ParseAndReturnVerifiedModule(kModuleReplicatedStr,
                                                 kNumReplicas, kNumPartitions));
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
 
   const HloModule* hlo_module = execution_result.optimized_module;
   HloInstruction* all_to_all =
@@ -3064,12 +3384,12 @@ ENTRY entry {
       << "Test requires at least " << kNumReplicas * kNumPartitions
       << " devices (" << device_count() << " available)";
 
-  TF_ASSERT_OK_AND_ASSIGN(
+  ASSERT_OK_AND_ASSIGN(
       auto module, ParseAndReturnVerifiedModule(kModuleReplicatedStr,
                                                 kNumReplicas, kNumPartitions));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
 
   // Verify that the element type of the all-to-all has been changed to BF16.
   const HloModule* hlo_module = execution_result.optimized_module;
@@ -3136,6 +3456,70 @@ ENTRY entry {
   EXPECT_EQ(all_gather->shape().element_type(), BF16);
 }
 
+TEST_F(CollectiveOpsTestE2E, AllGatherConvertWithAbsMaxReduction) {
+  // The output of the all-gather is converted to a narrower type and reduced
+  // to its maximum absolute value. The reduction is replaced with an
+  // all-reduce and the narrow type is gathered. The all-gather is large enough
+  // for its narrowing to make up for the all-reduce.
+  absl::string_view kModuleStr = R"(
+HloModule module
+max {
+  a = f32[] parameter(0)
+  b = f32[] parameter(1)
+  ROOT max = f32[] maximum(a, b)
+}
+
+ENTRY entry {
+  replica_id = u32[] replica-id()
+  replica_id_f32 = f32[] convert(replica_id)
+  replica_id_bcast = f32[2] broadcast(replica_id_f32), dimensions={}
+  base = f32[2] constant({1., -2.})
+  step = f32[2] constant({3., -6.})
+  offset = f32[2] multiply(step, replica_id_bcast)
+  row = f32[2] add(base, offset)
+  shard = f32[3145728,2] broadcast(row), dimensions={1}
+  all-gather = f32[6291456,2] all-gather(shard), dimensions={0}
+  convert = bf16[6291456,2] convert(all-gather)
+  rows = bf16[2,2] slice(convert), slice={[0:6291456:6291455], [0:2]}
+  abs = f32[6291456,2] abs(all-gather)
+  init = f32[] constant(-inf)
+  amax = f32[] reduce(abs, init), dimensions={0,1}, to_apply=max
+  ROOT tuple = (bf16[2,2], f32[]) tuple(rows, amax)
+}
+)";
+
+  const int64_t kNumReplicas = 2;
+  if (device_count() < kNumReplicas) {
+    GTEST_SKIP() << "Test requires at least " << kNumReplicas << " devices ("
+                 << device_count() << " available)";
+  }
+
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kModuleStr, kNumReplicas));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module)));
+
+  const HloModule* hlo_module = execution_result.optimized_module;
+  const HloInstruction* all_gather =
+      FindInstruction(hlo_module, HloOpcode::kAllGather);
+  ASSERT_THAT(all_gather, NotNull());
+  EXPECT_EQ(all_gather->operand(0)->shape().element_type(), BF16);
+  EXPECT_THAT(FindInstruction(hlo_module, HloOpcode::kAllReduce), NotNull());
+
+  // The rows of the shards are {1, -2} and {4, -8}, so the maximum absolute
+  // value is 8. The first and the last row of the gathered rows are returned.
+  std::vector<Literal>& results = execution_result.results;
+  ASSERT_EQ(results.size(), kNumReplicas);
+  for (Literal& result : results) {
+    std::vector<Literal> tuple_results = result.DecomposeTuple();
+    LiteralTestUtil::ExpectR2Equal<bfloat16>(
+        {{static_cast<bfloat16>(1.), static_cast<bfloat16>(-2.)},
+         {static_cast<bfloat16>(4.), static_cast<bfloat16>(-8.)}},
+        tuple_results[0]);
+    LiteralTestUtil::ExpectR0Equal<float>(8., tuple_results[1]);
+  }
+}
+
 TEST_F(CollectiveOpsTestE2E, NoErrorOnDuplicateChannelId) {
   absl::string_view kModuleReplicatedStr = R"(
 HloModule pjit__unnamed_wrapped_function_, entry_computation_layout={(f32[4,32,128]{2,1,0})->(f32[4,32,128]{2,1,0}, f32[4,32,128]{2,1,0})}, num_partitions=4
@@ -3162,15 +3546,15 @@ ENTRY entry {
   HloModuleConfig config = GetModuleConfigForTest(
       /*replica_count=*/kNumReplicas, /*num_partitions=*/kNumPartitions);
 
-  TF_ASSERT_OK_AND_ASSIGN(
+  ASSERT_OK_AND_ASSIGN(
       auto module, ParseAndReturnVerifiedModule(kModuleReplicatedStr, config));
 
-  TF_ASSERT_OK_AND_ASSIGN(auto executable,
-                          CreateExecutable(std::move(module),
-                                           /*run_hlo_passes=*/true));
+  ASSERT_OK_AND_ASSIGN(auto executable,
+                       CreateExecutable(std::move(module),
+                                        /*run_hlo_passes=*/true));
 
-  TF_ASSERT_OK_AND_ASSIGN(const HloModule* const hlo_module,
-                          test_runner().HloModuleFromWrapped(executable.get()));
+  ASSERT_OK_AND_ASSIGN(const HloModule* const hlo_module,
+                       test_runner().HloModuleFromWrapped(executable.get()));
   EXPECT_NE(hlo_module, nullptr);
 }
 
@@ -3277,11 +3661,11 @@ ENTRY main.49 {
       GetModuleConfigForTest(kNumReplicas, kNumPartitions);
   ref_config.mutable_debug_options().set_xla_gpu_use_memcpy_local_p2p(false);
 
-  TF_ASSERT_OK_AND_ASSIGN(auto ref_module,
-                          ParseAndReturnVerifiedModule(hlo_string, ref_config));
+  ASSERT_OK_AND_ASSIGN(auto ref_module,
+                       ParseAndReturnVerifiedModule(hlo_string, ref_config));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult ref_execution_result,
-                          ExecuteReplicated(std::move(ref_module), fake_ptrs));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult ref_execution_result,
+                       ExecuteReplicated(std::move(ref_module), fake_ptrs));
   const std::vector<Literal>& ref_results = ref_execution_result.results;
   ASSERT_EQ(ref_results.size(), kNumPartitions);
   ErrorSpec error_spec{1e-5, 1e-5};
@@ -3330,8 +3714,8 @@ ENTRY main {
       "gpu-convert-async-collectives-to-sync");
   config.set_use_spmd_partitioning(false);
 
-  TF_ASSERT_OK_AND_ASSIGN(auto module,
-                          ParseAndReturnVerifiedModule(hlo_string, config));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(hlo_string, config));
   auto fake_arguments = xla::MakeFakeArguments(module.get()).value();
   std::vector<Literal*> fake_ptrs(fake_arguments.size());
   for (int i = 0; i < fake_arguments.size(); ++i) {
@@ -3342,22 +3726,21 @@ ENTRY main {
       GetModuleConfigForTest(kNumReplicas, kNumPartitions);
   ref_config.mutable_debug_options().set_xla_gpu_use_memcpy_local_p2p(false);
 
-  TF_ASSERT_OK_AND_ASSIGN(auto ref_module,
-                          ParseAndReturnVerifiedModule(hlo_string, ref_config));
+  ASSERT_OK_AND_ASSIGN(auto ref_module,
+                       ParseAndReturnVerifiedModule(hlo_string, ref_config));
   auto fake_ref_arguments = xla::MakeFakeArguments(ref_module.get()).value();
   std::vector<Literal*> ref_fake_ptrs(fake_ref_arguments.size());
   for (int i = 0; i < fake_ref_arguments.size(); ++i) {
     ref_fake_ptrs[i] = &fake_ref_arguments[i];
   }
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(module), fake_ptrs));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(module), fake_ptrs));
   const std::vector<Literal>& results = execution_result.results;
   ASSERT_EQ(results.size(), kNumPartitions);
 
-  TF_ASSERT_OK_AND_ASSIGN(
-      ExecutionResult ref_execution_result,
-      ExecuteReplicated(std::move(ref_module), ref_fake_ptrs));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult ref_execution_result,
+                       ExecuteReplicated(std::move(ref_module), ref_fake_ptrs));
   const std::vector<Literal>& ref_results = ref_execution_result.results;
   ASSERT_EQ(ref_results.size(), kNumPartitions);
   ErrorSpec error_spec{1e-5, 1e-5};
@@ -3397,18 +3780,20 @@ ENTRY main {
       "gpu-convert-async-collectives-to-sync");
   config.set_use_spmd_partitioning(false);
 
-  TF_ASSERT_OK_AND_ASSIGN(auto module,
-                          ParseAndReturnVerifiedModule(hlo_string, config));
-  TF_ASSERT_OK_AND_ASSIGN(auto executable,
-                          CreateExecutable(std::move(module),
-                                           /*run_hlo_passes=*/false));
-  TF_ASSERT_OK_AND_ASSIGN(const HloModule* const executable_module,
-                          test_runner().HloModuleFromWrapped(executable.get()));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(hlo_string, config));
+  ASSERT_OK_AND_ASSIGN(auto executable,
+                       CreateExecutable(std::move(module),
+                                        /*run_hlo_passes=*/false));
+  ASSERT_OK_AND_ASSIGN(const HloModule* const executable_module,
+                       test_runner().HloModuleFromWrapped(executable.get()));
   const HloInstruction* ag_start =
       FindCollectiveStarts(executable_module, HloOpcode::kAllGather).at(0);
-  // Both ag and its producer should have collective memory space 1
-  EXPECT_EQ(ag_start->shape().tuple_shapes()[1].layout().memory_space(), 1);
-  EXPECT_EQ(ag_start->operand(0)->shape().layout().memory_space(), 1);
+  // Both ag and its producer should have collective memory space.
+  EXPECT_EQ(ag_start->shape().tuple_shapes()[1].layout().memory_space(),
+            Layout::kCollectiveMemorySpace);
+  EXPECT_EQ(ag_start->operand(0)->shape().layout().memory_space(),
+            Layout::kCollectiveMemorySpace);
 }
 
 TEST_F(CollectiveOpsTestE2E,
@@ -3444,20 +3829,21 @@ ROOT tuple = (bf16[1024,1024]{1,0}, bf16[]) tuple(all-reduce-done, all-reduce-do
       "gpu-convert-async-collectives-to-sync");
   config.set_use_spmd_partitioning(false);
 
-  TF_ASSERT_OK_AND_ASSIGN(auto module,
-                          ParseAndReturnVerifiedModule(hlo_string, config));
-  TF_ASSERT_OK_AND_ASSIGN(auto executable,
-                          CreateExecutable(std::move(module),
-                                           /*run_hlo_passes=*/false));
-  TF_ASSERT_OK_AND_ASSIGN(const HloModule* const executable_module,
-                          test_runner().HloModuleFromWrapped(executable.get()));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(hlo_string, config));
+  ASSERT_OK_AND_ASSIGN(auto executable,
+                       CreateExecutable(std::move(module),
+                                        /*run_hlo_passes=*/false));
+  ASSERT_OK_AND_ASSIGN(const HloModule* const executable_module,
+                       test_runner().HloModuleFromWrapped(executable.get()));
   std::vector<const HloInstruction*> all_ar =
       FindCollectiveStarts(executable_module, HloOpcode::kAllReduce);
   // Both allreduces should have their operands copied to collective memory
   // space.
   for (auto ar : all_ar) {
     EXPECT_EQ(ar->operand(0)->opcode(), HloOpcode::kCopy);
-    EXPECT_EQ(ar->operand(0)->shape().layout().memory_space(), 1);
+    EXPECT_EQ(ar->operand(0)->shape().layout().memory_space(),
+              Layout::kCollectiveMemorySpace);
   }
 }
 
@@ -3467,18 +3853,18 @@ TEST_F(CollectiveOpsTestE2E, OptimizedSubByteAllGatherOnDim0OutputIsCorrect) {
       << "Test requires at least " << kNumReplicas << " devices ("
       << device_count() << " available)";
 
-  TF_ASSERT_OK_AND_ASSIGN(auto unoptimized_module,
-                          ParseAndReturnVerifiedModule(R"(
+  ASSERT_OK_AND_ASSIGN(auto unoptimized_module,
+                       ParseAndReturnVerifiedModule(R"(
     HloModule m, replica_count=2
 
     e {
       a = s4[2,4]{1,0:E(4)} constant({{0,1,2,3},{4,5,5,4}})
       b = s4[4,4]{1,0:E(4)} all-gather(a), dimensions={0}
     })",
-                                                       kNumReplicas));
+                                                    kNumReplicas));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(unoptimized_module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(unoptimized_module)));
 
   const HloModule* module = execution_result.optimized_module;
   EXPECT_THAT(module->entry_computation()->root_instruction(),
@@ -3504,18 +3890,18 @@ TEST_F(CollectiveOpsTestE2E, OptimizedSubByteAllGatherOnDim1OutputIsCorrect) {
       << "Test requires at least " << kNumReplicas << " devices ("
       << device_count() << " available)";
 
-  TF_ASSERT_OK_AND_ASSIGN(auto unoptimized_module,
-                          ParseAndReturnVerifiedModule(R"(
+  ASSERT_OK_AND_ASSIGN(auto unoptimized_module,
+                       ParseAndReturnVerifiedModule(R"(
     HloModule m, replica_count=2
 
     e {
       a = s4[4,2]{1,0:E(4)} constant({{0,1},{2,3},{4,5},{5,4}})
       b = s4[4,4]{1,0:E(4)} all-gather(a), dimensions={1}
     })",
-                                                       kNumReplicas));
+                                                    kNumReplicas));
 
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
-                          ExecuteReplicated(std::move(unoptimized_module)));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult execution_result,
+                       ExecuteReplicated(std::move(unoptimized_module)));
 
   const HloModule* module = execution_result.optimized_module;
   const HloInstruction* root = module->entry_computation()->root_instruction();
@@ -3544,28 +3930,28 @@ TEST_F(CollectiveOpsTestE2E, AllGatherOnChangedDimensionIsCorrect) {
   ASSERT_GE(device_count(), kNumReplicas)
       << "The test requires at least " << kNumReplicas << " devices";
 
-  TF_ASSERT_OK_AND_ASSIGN(auto unoptimized_module,
-                          ParseAndReturnVerifiedModule(R"(
+  ASSERT_OK_AND_ASSIGN(auto unoptimized_module,
+                       ParseAndReturnVerifiedModule(R"(
   HloModule m, replica_count=2
   e {
     a = u32[2,2,3] constant({{{0,1,2},{3,4,5}},{{6,7,8},{9,10,11}}})
     g = u32[2,4,3] all-gather(a), dimensions={1}
   })",
-                                                       kNumReplicas));
-  TF_ASSERT_OK_AND_ASSIGN(auto executable,
-                          CreateExecutable(std::move(unoptimized_module),
-                                           /*run_hlo_passes=*/true));
-  TF_ASSERT_OK_AND_ASSIGN(const HloModule* module,
-                          test_runner().HloModuleFromWrapped(executable.get()));
+                                                    kNumReplicas));
+  ASSERT_OK_AND_ASSIGN(auto executable,
+                       CreateExecutable(std::move(unoptimized_module),
+                                        /*run_hlo_passes=*/true));
+  ASSERT_OK_AND_ASSIGN(const HloModule* module,
+                       test_runner().HloModuleFromWrapped(executable.get()));
   const HloInstruction* root = module->entry_computation()->root_instruction();
 
-  EXPECT_THAT(root,
-              GmockMatch(m::Fusion(m::AllGather(m::Bitcast(m::Constant())))));
+  EXPECT_THAT(root, GmockMatch(m::Fusion(
+                        m::Bitcast(m::AllGather(m::Bitcast(m::Constant()))))));
   EXPECT_THAT(root->fused_expression_root(),
-              GmockMatch(m::Transpose(m::Bitcast(m::Parameter()))));
+              GmockMatch(m::Transpose(m::Parameter())));
 
-  TF_ASSERT_OK_AND_ASSIGN(std::vector<Literal> results,
-                          ExecuteReplicated(executable.get(), {{}, {}}));
+  ASSERT_OK_AND_ASSIGN(std::vector<Literal> results,
+                       ExecuteReplicated(executable.get(), {{}, {}}));
   ASSERT_EQ(results.size(), kNumReplicas);
   Literal expected = LiteralUtil::CreateR3<uint32_t>(
       {{{0, 1, 2}, {3, 4, 5}, {0, 1, 2}, {3, 4, 5}},
@@ -3620,11 +4006,11 @@ TEST_F(CollectiveOpsTestE2E, MultipleModuleDifferentDeviceGroupsShouldRun) {
   HloModuleConfig config_2 =
       GetModuleConfigForTest(/*replica_count=*/kNumReplicas_2);
 
-  TF_ASSERT_OK_AND_ASSIGN(auto module_1,
-                          ParseAndReturnVerifiedModule(kModuleStr_1, config_1));
+  ASSERT_OK_AND_ASSIGN(auto module_1,
+                       ParseAndReturnVerifiedModule(kModuleStr_1, config_1));
 
-  TF_ASSERT_OK_AND_ASSIGN(auto module_2,
-                          ParseAndReturnVerifiedModule(kModuleStr_2, config_2));
+  ASSERT_OK_AND_ASSIGN(auto module_2,
+                       ParseAndReturnVerifiedModule(kModuleStr_2, config_2));
 
   int64_t num_elements_1 = ShapeUtil::ElementsIn(
       module_1->entry_computation()->parameter_instructions()[0]->shape());
@@ -3639,7 +4025,7 @@ TEST_F(CollectiveOpsTestE2E, MultipleModuleDifferentDeviceGroupsShouldRun) {
   Literal input_literal1_1 = LiteralUtil::CreateFromArray(input1_1);
   Literal input_literal1_2 = LiteralUtil::CreateFromArray(input1_2);
 
-  TF_ASSERT_OK_AND_ASSIGN(
+  ASSERT_OK_AND_ASSIGN(
       ExecutionResult execution_result_1,
       ExecuteReplicated(std::move(module_1),
                         std::vector<std::vector<Literal*>>{
@@ -3657,7 +4043,7 @@ TEST_F(CollectiveOpsTestE2E, MultipleModuleDifferentDeviceGroupsShouldRun) {
   Literal input_literal2_3 = LiteralUtil::CreateFromArray(input2_3);
   Literal input_literal2_4 = LiteralUtil::CreateFromArray(input2_4);
 
-  TF_ASSERT_OK_AND_ASSIGN(
+  ASSERT_OK_AND_ASSIGN(
       ExecutionResult execution_result_2,
       ExecuteReplicated(std::move(module_2), std::vector<std::vector<Literal*>>{
                                                  {&input_literal2_1},
@@ -3697,8 +4083,8 @@ TEST_F(CollectiveOpsTestE2E, CustomCollectiveCallShouldRun) {
   HloModuleConfig config_1 =
       GetModuleConfigForTest(/*replica_count=*/kNumReplicas_1);
 
-  TF_ASSERT_OK_AND_ASSIGN(auto module_1,
-                          ParseAndReturnVerifiedModule(kModuleStr_1, config_1));
+  ASSERT_OK_AND_ASSIGN(auto module_1,
+                       ParseAndReturnVerifiedModule(kModuleStr_1, config_1));
 
   int64_t num_elements_1 = ShapeUtil::ElementsIn(
       module_1->entry_computation()->parameter_instructions()[0]->shape());
@@ -3710,7 +4096,7 @@ TEST_F(CollectiveOpsTestE2E, CustomCollectiveCallShouldRun) {
   Literal input_literal1_1 = LiteralUtil::CreateFromArray(input1_1);
   Literal input_literal1_2 = LiteralUtil::CreateFromArray(input1_2);
 
-  TF_ASSERT_OK_AND_ASSIGN(
+  ASSERT_OK_AND_ASSIGN(
       ExecutionResult execution_result_1,
       ExecuteReplicated(std::move(module_1),
                         std::vector<std::vector<Literal*>>{
@@ -3726,6 +4112,13 @@ class SymmetricBufferCollectiveOpsTest : public CollectiveOpsTestE2E {
   SymmetricBufferCollectiveOpsTest()
       : CollectiveOpsTestE2E(/*memory_size=*/128 * kMB,
                              /*collectives_memory_size=*/64 * kMB) {}
+
+  void SetUp() override {
+    CollectiveOpsTestE2E::SetUp();
+    if (!IsHopperAndHigher()) {
+      GTEST_SKIP() << "Test requires Hopper or higher";
+    }
+  }
 
   DebugOptions GetDebugOptionsForTest() const override {
     DebugOptions options = CollectiveOpsTestE2E::GetDebugOptionsForTest();
@@ -3760,20 +4153,254 @@ ENTRY main {
   HloModuleConfig config = GetModuleConfigForTest(kNumReplicas, kNumPartitions);
   config.set_debug_options(GetDebugOptionsForTest());
 
-  TF_ASSERT_OK_AND_ASSIGN(auto module,
-                          ParseAndReturnVerifiedModule(hlo_string, config));
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(hlo_string, config));
 
   auto input = LiteralUtil::CreateR1<float>(std::vector<float>(128, 1.0f));
   std::vector<Literal*> args = {&input};
   std::vector<std::vector<Literal*>> replica_args(kNumReplicas, args);
-  TF_ASSERT_OK_AND_ASSIGN(ExecutionResult result,
-                          ExecuteReplicated(std::move(module), replica_args));
+  ASSERT_OK_AND_ASSIGN(ExecutionResult result,
+                       ExecuteReplicated(std::move(module), replica_args));
 
   for (const auto& literal : result.results) {
     EXPECT_TRUE(LiteralTestUtil::Near(
         LiteralUtil::CreateR1<float>(std::vector<float>(128, 2.0f)), literal,
         ErrorSpec(1e-4)));
   }
+}
+
+class CommandBufferRecordCounter : public absl::LogSink {
+ public:
+  void Send(const absl::LogEntry& entry) override {
+    if (absl::StrContains(entry.text_message(),
+                          "Abandon previously acquired clique")) {
+      abandon_count_.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (absl::StrContains(entry.text_message(),
+                          "Initialized command buffer on device #")) {
+      record_count_.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+
+  int64_t abandon_count() const {
+    return abandon_count_.load(std::memory_order_relaxed);
+  }
+
+  int64_t record_count() const {
+    return record_count_.load(std::memory_order_relaxed);
+  }
+
+  void Reset() {
+    abandon_count_.store(0, std::memory_order_relaxed);
+    record_count_.store(0, std::memory_order_relaxed);
+  }
+
+ private:
+  std::atomic<int64_t> abandon_count_{0};
+  std::atomic<int64_t> record_count_{0};
+};
+
+class CommandBufferCliqueEvictionTest : public CollectiveOpsTestE2E {
+ public:
+  static constexpr int64_t kNumReplicas = 4;
+  static constexpr int64_t kNumPartitions = 1;
+
+  // Sub-group module: collective over {{0,2},{1,3}} captured into a CUDA graph.
+  static constexpr absl::string_view kSubHlo = R"(
+HloModule SubCliqueAllReduce, replica_count=4
+
+apply_op {
+  x = f32[] parameter(0)
+  y = f32[] parameter(1)
+  ROOT sum = f32[] add(x, y)
+}
+
+ENTRY main {
+  p0 = f32[128]{0} parameter(0)
+  ROOT ar = f32[128]{0} all-reduce(p0), replica_groups={{0,2},{1,3}}, to_apply=apply_op
+}
+)";
+
+  // Trigger module: uses two independent inputs so HLO simplification preserves
+  // both collectives. Acquires world clique {{0,1,2,3}} first and then
+  // sub-clique {{0,2},{1,3}} in the same run so `AcquireClique` splits {{0,2}}
+  // and {{1,3}} from {{0,1,2,3}}, abandoning the standalone sub-cliques and
+  // evicting their previously captured command buffers.
+  static constexpr absl::string_view kSplitTriggerHlo = R"(
+HloModule SplitTriggerAllReduce, replica_count=4
+
+apply_op {
+  x = f32[] parameter(0)
+  y = f32[] parameter(1)
+  ROOT sum = f32[] add(x, y)
+}
+
+ENTRY main {
+  p0 = f32[128]{0} parameter(0)
+  p1 = f32[128]{0} parameter(1)
+  world = f32[128]{0} all-reduce(p0), replica_groups={{0,1,2,3}}, to_apply=apply_op
+  sub = f32[128]{0} all-reduce(p1), replica_groups={{0,2},{1,3}}, to_apply=apply_op
+  ROOT out = f32[128]{0} add(world, sub)
+}
+)";
+
+  CommandBufferCliqueEvictionTest()
+      : CollectiveOpsTestE2E(/*memory_size=*/128 * kMB,
+                             /*collectives_memory_size=*/64 * kMB) {}
+
+  DebugOptions GetDebugOptionsForTest() const override {
+    DebugOptions options = CollectiveOpsTestE2E::GetDebugOptionsForTest();
+    options.clear_xla_gpu_enable_command_buffer();
+    options.add_xla_gpu_enable_command_buffer(DebugOptions::FUSION);
+    options.add_xla_gpu_enable_command_buffer(DebugOptions::COLLECTIVES);
+    options.add_xla_gpu_enable_command_buffer(DebugOptions::COLLECTIVES_KERNEL);
+    options.clear_xla_gpu_experimental_use_collective_kernels();
+    options.set_xla_gpu_graph_min_graph_size(1);
+    options.set_xla_gpu_enable_nccl_comm_splitting(true);
+    return options;
+  }
+
+ protected:
+  void SetUp() override {
+    CollectiveOpsTestE2E::SetUp();
+    if (device_count() < kNumReplicas * kNumPartitions) {
+      GTEST_SKIP() << "Test requires " << kNumReplicas * kNumPartitions
+                   << " devices (" << device_count() << " available)";
+    }
+
+    prev_cb_vlog_ = absl::SetVLogLevel("command_buffer_thunk", 3);
+    prev_cliques_vlog_ = absl::SetVLogLevel("gpu_cliques", 3);
+    absl::AddLogSink(&counter_);
+    log_sink_added_ = true;
+
+    std::vector<Literal*> sub_args = {&input0_};
+    sub_replica_args_ =
+        std::vector<std::vector<Literal*>>(kNumReplicas, sub_args);
+    std::vector<Literal*> trigger_args = {&input0_, &input1_};
+    trigger_replica_args_ =
+        std::vector<std::vector<Literal*>>(kNumReplicas, trigger_args);
+  }
+
+  void TearDown() override {
+    if (log_sink_added_) {
+      absl::RemoveLogSink(&counter_);
+      absl::SetVLogLevel("gpu_cliques", prev_cliques_vlog_);
+      absl::SetVLogLevel("command_buffer_thunk", prev_cb_vlog_);
+    }
+    CollectiveOpsTestE2E::TearDown();
+  }
+
+  absl::StatusOr<std::unique_ptr<OpaqueExecutable>> CreateSubExecutable(
+      bool enable_command_buffers = true) {
+    HloModuleConfig config =
+        GetModuleConfigForTest(kNumReplicas, kNumPartitions);
+    DebugOptions options = GetDebugOptionsForTest();
+    if (!enable_command_buffers) {
+      options.clear_xla_gpu_enable_command_buffer();
+    }
+    config.set_debug_options(options);
+    auto module = ParseAndReturnVerifiedModule(kSubHlo, config);
+    if (!module.ok()) {
+      return module.status();
+    }
+    return CreateExecutable(std::move(*module), /*run_hlo_passes=*/true);
+  }
+
+  absl::StatusOr<std::unique_ptr<OpaqueExecutable>>
+  CreateSplitTriggerExecutable() {
+    HloModuleConfig config =
+        GetModuleConfigForTest(kNumReplicas, kNumPartitions);
+    DebugOptions options = GetDebugOptionsForTest();
+    options.clear_xla_gpu_enable_command_buffer();
+    config.set_debug_options(options);
+    auto module = ParseAndReturnVerifiedModule(kSplitTriggerHlo, config);
+    if (!module.ok()) {
+      return module.status();
+    }
+    return CreateExecutable(std::move(*module), /*run_hlo_passes=*/true);
+  }
+
+  void VerifyResults(absl::Span<const Literal> results,
+                     const Literal& expected) {
+    ASSERT_EQ(results.size(), kNumReplicas);
+    for (const Literal& r : results) {
+      EXPECT_TRUE(LiteralTestUtil::Equal(expected, r));
+    }
+  }
+
+  CommandBufferRecordCounter counter_;
+  bool log_sink_added_ = false;
+  int prev_cb_vlog_ = 0;
+  int prev_cliques_vlog_ = 0;
+  Literal input0_ = LiteralUtil::CreateR1<float>(std::vector<float>(128, 1.0f));
+  Literal input1_ = LiteralUtil::CreateR1<float>(std::vector<float>(128, 2.0f));
+  Literal expected_sub_ =
+      LiteralUtil::CreateR1<float>(std::vector<float>(128, 2.0f));
+  Literal expected_trigger_ =
+      LiteralUtil::CreateR1<float>(std::vector<float>(128, 8.0f));
+  std::vector<std::vector<Literal*>> sub_replica_args_;
+  std::vector<std::vector<Literal*>> trigger_replica_args_;
+};
+
+TEST_F(CommandBufferCliqueEvictionTest,
+       RecapturesCommandBufferAfterPreexistingCliqueSplit4Gpu) {
+  // Step 0: Create standalone cliques {{0,2}} and {{1,3}} with a
+  // non-command-buffer executable *before* `sub_exec` (and its
+  // `CommandBufferThunk`) exist.
+  ASSERT_OK_AND_ASSIGN(auto eager_sub_exec,
+                       CreateSubExecutable(/*enable_command_buffers=*/false));
+  ASSERT_OK_AND_ASSIGN(
+      std::vector<Literal> preexisting_clique_results,
+      ExecuteReplicated(eager_sub_exec.get(), sub_replica_args_,
+                        /*run_hlo_passes=*/true));
+  VerifyResults(preexisting_clique_results, expected_sub_);
+
+  // Step 1: Instantiate executables, warm up `sub_exec` (iteration 1), and
+  // record initial command buffers across all 4 GPUs on standalone cliques
+  // {{0,2}} and {{1,3}} (iteration 2).
+  ASSERT_OK_AND_ASSIGN(auto sub_exec, CreateSubExecutable());
+  ASSERT_OK_AND_ASSIGN(auto split_trigger_exec, CreateSplitTriggerExecutable());
+
+  ASSERT_OK_AND_ASSIGN(std::vector<Literal> warmup_results,
+                       ExecuteReplicated(sub_exec.get(), sub_replica_args_,
+                                         /*run_hlo_passes=*/true));
+  VerifyResults(warmup_results, expected_sub_);
+
+  counter_.Reset();
+  ASSERT_OK_AND_ASSIGN(std::vector<Literal> initial_capture_results,
+                       ExecuteReplicated(sub_exec.get(), sub_replica_args_,
+                                         /*run_hlo_passes=*/true));
+  VerifyResults(initial_capture_results, expected_sub_);
+  EXPECT_EQ(counter_.record_count(), kNumReplicas);
+
+  // Step 2: Execute `split_trigger_exec` to acquire world super-clique
+  // {{0,1,2,3}} and split {{0,2}} and {{1,3}} from it, abandoning the two
+  // standalone sub-cliques and destroying the tied command buffers on all
+  // 4 devices before `ncclCommDestroy`.
+  counter_.Reset();
+  ASSERT_OK_AND_ASSIGN(
+      std::vector<Literal> trigger_results,
+      ExecuteReplicated(split_trigger_exec.get(), trigger_replica_args_,
+                        /*run_hlo_passes=*/true));
+  VerifyResults(trigger_results, expected_trigger_);
+  EXPECT_EQ(counter_.abandon_count(), 2);
+
+  // Step 3: Re-executing `sub_exec` on the split child communicators runs one
+  // warmup iteration and re-captures fresh command buffers on all 4 devices
+  // on the following iteration.
+  counter_.Reset();
+  ASSERT_OK_AND_ASSIGN(std::vector<Literal> post_split_warmup_results,
+                       ExecuteReplicated(sub_exec.get(), sub_replica_args_,
+                                         /*run_hlo_passes=*/true));
+  VerifyResults(post_split_warmup_results, expected_sub_);
+  EXPECT_EQ(counter_.record_count(), 0);
+
+  counter_.Reset();
+  ASSERT_OK_AND_ASSIGN(std::vector<Literal> recaptured_results,
+                       ExecuteReplicated(sub_exec.get(), sub_replica_args_,
+                                         /*run_hlo_passes=*/true));
+  VerifyResults(recaptured_results, expected_sub_);
+  EXPECT_EQ(counter_.record_count(), kNumReplicas);
 }
 
 }  // namespace

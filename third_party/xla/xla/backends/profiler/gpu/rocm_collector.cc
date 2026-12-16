@@ -43,6 +43,7 @@ limitations under the License.
 #include "xla/tsl/profiler/utils/xplane_schema.h"
 #include "xla/tsl/profiler/utils/xplane_utils.h"
 #include "tsl/platform/abi.h"
+#include "tsl/platform/host_info.h"
 #include "tsl/profiler/protobuf/xplane.pb.h"
 
 namespace xla {
@@ -572,6 +573,7 @@ void RocmTraceCollectorImpl::AddEvent(RocmTracerEvent&& event,
   // both silently ignored this path before.
   if (event.type == RocmTracerEventType::Generic) {
     if (num_callback_events_ >= options_.max_callback_api_events) {
+      ++num_dropped_callback_events_;
       OnEventsDropped(
           "ROCTX marker event dropped: max_callback_api_events "
           "reached. To collect more, set "
@@ -587,12 +589,7 @@ void RocmTraceCollectorImpl::AddEvent(RocmTracerEvent&& event,
   if (event.source == RocmTracerEventSource::ApiCallback) {
     if (!is_auxiliary) {
       if (num_callback_events_ >= options_.max_callback_api_events) {
-        LOG(WARNING)
-            << "!!! Number of callback events = " << num_callback_events_
-            << " is greater than/equal to the max callback api events = "
-            << options_.max_callback_api_events
-            << ". To collect more GPU events, please set "
-               "XLA_FLAGS=--xla_gpu_rocm_max_trace_events=X ";
+        ++num_dropped_callback_events_;  // Reported once, in Export().
         return;
       }
       num_callback_events_++;
@@ -728,6 +725,25 @@ void RocmTraceCollectorImpl::Export(XSpace* space) {
   NormalizeTimeStamps(&host_plane, start_walltime_ns_);
   NormalizeTimeStamps(&marker_plane, start_walltime_ns_);
   ExportScopeRangeIdTree(space);
+
+  uint64_t num_dropped;
+  {
+    absl::MutexLock lock(event_maps_mutex_);
+    num_dropped = num_dropped_callback_events_;
+  }
+  if (num_dropped > 0) {
+    std::string message = absl::StrCat(
+        "Detected GPU events dropped on ", tsl::port::Hostname(), ": ",
+        num_dropped,
+        " HIP API calls and ROCTX markers went over this process's limit of ",
+        options_.max_callback_api_events,
+        ", which all its GPUs share. The GPU kernels and copies of those "
+        "calls are missing too. Raise it with the "
+        "gpu_max_callback_api_events key, or, where the capture cannot set "
+        "it, with --xla_gpu_rocm_max_trace_events in XLA_FLAGS.");
+    LOG(WARNING) << message;
+    space->add_warnings(message);
+  }
 }
 
 std::vector<RocmTracerEvent> RocmTraceCollectorImpl::ApiActivityInfoExchange() {
@@ -759,10 +775,9 @@ std::vector<RocmTracerEvent> RocmTraceCollectorImpl::ApiActivityInfoExchange() {
     api_event.device_id = item.device_id;
     api_event.stream_id = item.stream_id;
     switch (api_event.type) {
+      // No kernel_info copy: the host row does not export it, and front()
+      // may not be a kernel.
       case RocmTracerEventType::Kernel:
-        api_event.kernel_info = item.kernel_info;
-        aggregated_events.push_back(api_event);
-        break;
       case RocmTracerEventType::Memset:
       case RocmTracerEventType::MemoryAlloc:
       case RocmTracerEventType::MemoryFree:
@@ -797,7 +812,7 @@ std::vector<RocmTracerEvent> RocmTraceCollectorImpl::ApiActivityInfoExchange() {
     if (activity_iter.second.empty()) {
       continue;
     }
-    const uint32_t corr_id = activity_iter.first;
+    const uint64_t corr_id = activity_iter.first;
 
     const RocmTracerEvent* api_event = nullptr;
     if (auto it = api_events_map_.find(corr_id); it != api_events_map_.end()) {
@@ -821,9 +836,8 @@ std::vector<RocmTracerEvent> RocmTraceCollectorImpl::ApiActivityInfoExchange() {
     for (auto& activity_event : activity_iter.second) {
       switch (activity_event.type) {
         case RocmTracerEventType::Kernel:
-          activity_event.kernel_info = api_event->kernel_info;
           PrintRocmTracerEvent(activity_event,
-                               ". activity event from api_event.");
+                               ". kernel activity kept own kernel_info.");
           aggregated_events.push_back(activity_event);
           break;
 
@@ -835,7 +849,6 @@ std::vector<RocmTracerEvent> RocmTraceCollectorImpl::ApiActivityInfoExchange() {
           aggregated_events.push_back(activity_event);
           break;
         case RocmTracerEventType::Memset:
-          activity_event.memset_info = api_event->memset_info;
           aggregated_events.push_back(activity_event);
           break;
 

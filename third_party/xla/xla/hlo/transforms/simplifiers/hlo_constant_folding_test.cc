@@ -21,15 +21,19 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
+#include "absl/status/status_matchers.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
+#include "xla/hlo/ir/hlo_module.h"
 #include "xla/hlo/ir/hlo_opcode.h"
 #include "xla/hlo/parser/hlo_parser.h"
+#include "xla/hlo/testlib/filecheck.h"
 #include "xla/hlo/testlib/hlo_hardware_independent_test_base.h"
 #include "xla/hlo/testlib/pattern_matcher_gmock.h"
 #include "xla/hlo/testlib/test.h"
+#include "xla/hlo/transforms/simplifiers/flatten_call_graph.h"
 #include "xla/hlo/utils/hlo_matchers.h"
 #include "xla/layout_util.h"
 #include "xla/literal.h"
@@ -45,6 +49,8 @@ limitations under the License.
 
 namespace xla {
 namespace {
+
+using ::absl_testing::IsOkAndHolds;
 
 namespace op = xla::testing::opcode_matchers;
 namespace m = xla::match;
@@ -307,6 +313,66 @@ TEST_F(HloConstantFoldingTest, DoesNotFoldLargePad) {
 
   EXPECT_THAT(module->entry_computation()->root_instruction(),
               GmockMatch(m::Pad(m::Constant(), m::Constant())));
+}
+
+// The evaluator cannot evaluate an elementwise operation whose operands have
+// different element types, so such an operation must be left unfolded.
+TEST_F(HloConstantFoldingTest, DoesNotFoldMixedPrecisionElementwise) {
+  const char* const kModule = R"(
+  HloModule m
+
+  ENTRY r {
+    a = f16[4] constant({1, 2, 3, 4})
+    b = f32[4] constant({1, 2, 3, 4})
+    ROOT add = f32[4] add(a, b)
+  })";
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(kModule));
+  HloConstantFolding const_folder;
+  ASSERT_OK_AND_ASSIGN(bool result, const_folder.Run(module.get()));
+  EXPECT_FALSE(result);
+
+  EXPECT_THAT(module->entry_computation()->root_instruction(),
+              GmockMatch(m::Add(m::Constant(), m::Constant())));
+}
+
+TEST_F(HloConstantFoldingTest, ConstantFoldShuffleRotate) {
+  const char* const kModuleStr = R"(
+    HloModule fold_shuffle
+
+    ENTRY r {
+      vec = f32[5]{0} constant({1.0, 2.0, 3.0, 4.0, 5.0})
+      ROOT const = f32[5]{0} shuffle(vec), dimensions={0}, mode=rotate,
+        shifts={2}
+    })";
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(kModuleStr));
+  HloConstantFolding const_folder;
+  EXPECT_THAT(const_folder.Run(module.get()), IsOkAndHolds(true));
+  EXPECT_THAT(module->entry_computation()->root_instruction(),
+              GmockMatch(m::Constant()));
+  EXPECT_EQ(module->entry_computation()->root_instruction()->literal(),
+            LiteralUtil::CreateR1<float>({3.0f, 4.0f, 5.0f, 1.0f, 2.0f}));
+}
+
+TEST_F(HloConstantFoldingTest, ConstantFoldShuffleRotateWithoutFloatArith) {
+  const char* const kModuleStr = R"(
+    HloModule fold_shuffle_no_float_arith
+
+    ENTRY r {
+      vec = f32[5]{0} constant({1.0, 2.0, 3.0, 4.0, 5.0})
+      ROOT const = f32[5]{0} shuffle(vec), dimensions={0}, mode=rotate,
+        shifts={2}
+    })";
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(kModuleStr));
+  HloConstantFolding::Options options;
+  options.fold_float_arithmetic = false;
+  HloConstantFolding const_folder(options);
+  EXPECT_THAT(const_folder.Run(module.get()), IsOkAndHolds(true));
+  EXPECT_THAT(module->entry_computation()->root_instruction(),
+              GmockMatch(m::Constant()));
+  EXPECT_EQ(module->entry_computation()->root_instruction()->literal(),
+            LiteralUtil::CreateR1<float>({3.0f, 4.0f, 5.0f, 1.0f, 2.0f}));
 }
 
 TEST_F(HloConstantFoldingTest, DoesNotFoldPadBroadcast) {
@@ -759,7 +825,7 @@ TEST_F(HloConstantFoldingTest,
   HloConstantFolding constant_folding;
   TF_ASSERT_OK_AND_ASSIGN(bool result,
                           RunHloPass(&constant_folding, module.get()));
-  EXPECT_FALSE(result);
+  EXPECT_TRUE(result);
 }
 
 TEST_F(HloConstantFoldingTest, InterproceduralMultipleCallsitesSomeConstants) {
@@ -792,11 +858,10 @@ TEST_F(HloConstantFoldingTest, InterproceduralMultipleCallsitesSomeConstants) {
                           RunHloPass(&constant_folding, module.get()));
   EXPECT_TRUE(result);
   HloComputation* fn = module->GetComputationWithName("Fn");
-  EXPECT_THAT(fn->root_instruction(),
-              GmockMatch(m::Add(m::Subtract(m::Multiply(m::ConstantScalar(1),
-                                                        m::Parameter(1)),
-                                            m::Parameter(2)),
-                                m::ConstantScalar(2))));
+  EXPECT_THAT(
+      fn->root_instruction(),
+      GmockMatch(m::Add(m::Subtract(m::ConstantScalar(2), m::Parameter(2)),
+                        m::ConstantScalar(2))));
 }
 
 TEST_F(HloConstantFoldingTest,
@@ -832,7 +897,7 @@ TEST_F(HloConstantFoldingTest,
   EXPECT_TRUE(result);
   HloComputation* fn = module->GetComputationWithName("Fn");
   EXPECT_THAT(fn->root_instruction(),
-              GmockMatch(m::Subtract(m::Add(m::Add(), m::Parameter(1)),
+              GmockMatch(m::Subtract(m::Add(m::Constant(), m::Parameter(1)),
                                      m::Constant())));
 }
 
@@ -1398,6 +1463,504 @@ TEST_F(HloConstantFoldingTest, LateOptionsDontFoldGteWithControlDependency) {
   ASSERT_OK_AND_ASSIGN(bool result,
                        RunHloPass(&constant_folding, module.get()));
   EXPECT_FALSE(result);
+}
+
+// `Literal` stores elements in untiled linear order, so tiled bitcasts that
+// reinterpret dimensions, layouts, encodings, memory spaces, or bitwidths must
+// not fold.
+TEST_F(HloConstantFoldingTest, DontFoldTiledLayoutChangingBitcasts) {
+  constexpr absl::string_view kModuleStr = R"hlo(
+    HloModule test
+    ENTRY entry {
+      cf = f32[2,4]{1,0:T(2,2)} constant({{1, 2, 3, 4}, {5, 6, 7, 8}})
+      bf = f32[4,2]{1,0:T(2,2)} bitcast(cf)
+      tf = f32[2,4]{0,1:T(2,2)} bitcast(cf)
+      wf = bf16[4,4]{1,0:T(2,2)(2,1)} bitcast(cf)
+      cb = bf16[2,4]{1,0:T(2,2)(2,1)} constant({{1, 2, 3, 4}, {5, 6, 7, 8}})
+      bb = bf16[4,2]{1,0:T(2,2)(2,1)} bitcast(cb)
+      bcf = bf16[2,4,2]{2,1,0:T(2,2)(2,1)} bitcast-convert(cf)
+      msf = f32[2,4]{1,0:T(2,2)S(1)} bitcast(cf)
+      c1e = bf16[1]{0:T(2)E(32)} constant({1})
+      es1 = u16[1]{0:T(2)E(16)} bitcast(c1e)
+      c1u = f32[1]{0} constant({1})
+      ut1 = f32[1]{0:T(2)} bitcast(c1u)
+      cd = f64[2,2]{1,0:T(2,2)} constant({{1, 2}, {3, 4}})
+      ef64 = u64[2,2]{1,0:T(2,2)} bitcast(cd)
+      ROOT t = (f32[4,2]{1,0:T(2,2)}, f32[2,4]{0,1:T(2,2)},
+                bf16[4,4]{1,0:T(2,2)(2,1)}, bf16[4,2]{1,0:T(2,2)(2,1)},
+                bf16[2,4,2]{2,1,0:T(2,2)(2,1)}, f32[2,4]{1,0:T(2,2)S(1)},
+                u16[1]{0:T(2)E(16)}, f32[1]{0:T(2)},
+                u64[2,2]{1,0:T(2,2)}) tuple(bf, tf, wf, bb, bcf, msf, es1, ut1, ef64)
+    })hlo";
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnUnverifiedModule(kModuleStr));
+  HloConstantFolding constant_folding(LateFoldingOptions());
+  ASSERT_OK_AND_ASSIGN(bool result,
+                       RunHloPass(&constant_folding, module.get()));
+  EXPECT_FALSE(result);
+}
+
+TEST_F(HloConstantFoldingTest, LateOptionsFoldShapePreservingTiledBitcasts) {
+  constexpr absl::string_view kModuleStr = R"hlo(
+    HloModule test
+    ENTRY entry {
+      cu = u32[2,2]{1,0:T(2,2)} constant({{1, 2}, {3, 4}})
+      bci = s32[2,2]{1,0:T(2,2)} bitcast-convert(cu)
+      cb = bf16[2,4]{1,0:T(2,2)(2,1)} constant({{1, 2, 3, 4}, {5, 6, 7, 8}})
+      bcu = u16[2,4]{1,0:T(2,2)(2,1)} bitcast(cb)
+      cu0 = u32[2,4]{1,0} constant({{1, 2, 3, 4}, {5, 6, 7, 8}})
+      bu0 = u32[4,2]{1,0} bitcast(cu0)
+      ROOT t = (s32[2,2]{1,0:T(2,2)}, u16[2,4]{1,0:T(2,2)(2,1)},
+                u32[4,2]{1,0}) tuple(bci, bcu, bu0)
+    })hlo";
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnUnverifiedModule(kModuleStr));
+  HloConstantFolding constant_folding(LateFoldingOptions());
+  ASSERT_OK_AND_ASSIGN(bool result,
+                       RunHloPass(&constant_folding, module.get()));
+  EXPECT_TRUE(result);
+  const HloInstruction* root = module->entry_computation()->root_instruction();
+  EXPECT_THAT(root, op::Tuple(op::Constant(), op::Constant(), op::Constant()));
+  EXPECT_EQ(root->operand(0)->literal().Get<int32_t>({1, 0}), 3);
+  EXPECT_EQ(root->operand(0)->shape().layout().tiles().size(), 1);
+  EXPECT_EQ(root->operand(1)->shape().layout().tiles().size(), 2);
+  EXPECT_EQ(root->operand(2)->literal().Get<uint32_t>({1, 0}), 3u);
+}
+
+TEST_F(HloConstantFoldingTest, ComputationCalledTwiceOnDifferentConstants) {
+  const std::string hlo_string = R"(
+    HloModule test
+
+    // CHECK-LABEL: %subcomp (
+    // CHECK: constant({15, 15})
+
+    // CHECK-LABEL: %subcomp.clone (
+    // CHECK: constant({25, 25})
+    subcomp {
+      p0 = s32[2] parameter(0)
+      p1 = s32[2] parameter(1)
+      c = s32[2] constant({5, 5})
+      add0 = s32[2] add(p0, c)
+      ROOT add1 = s32[2] add(p1, add0)
+    }
+
+    // CHECK-LABEL: ENTRY %entry (
+    // CHECK: %call1 = s32[2]{0} call(%c10, %p0.1), to_apply=%subcomp
+    // CHECK: %call2 = s32[2]{0} call(%c20, %p1.1), to_apply=%subcomp.clone
+    ENTRY entry {
+      p0.1 = s32[2] parameter(0)
+      p1.1 = s32[2] parameter(1)
+      c10 = s32[2] constant({10, 10})
+      c20 = s32[2] constant({20, 20})
+      call1 = s32[2] call(c10, p0.1), to_apply=subcomp
+      call2 = s32[2] call(c20, p1.1), to_apply=subcomp
+      ROOT out = s32[2] add(call1, call2)
+    })";
+
+  {
+    ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+    HloConstantFolding constant_folding;
+    EXPECT_THAT(constant_folding.Run(module.get()), IsOkAndHolds(true));
+  }
+
+  {
+    ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+    FlattenCallGraph flatten;
+    EXPECT_THAT(flatten.Run(module.get()), IsOkAndHolds(true));
+
+    HloConstantFolding constant_folding;
+    EXPECT_THAT(constant_folding.Run(module.get()), IsOkAndHolds(true));
+    EXPECT_THAT(RunFileCheck(module->ToString(), hlo_string),
+                IsOkAndHolds(true));
+  }
+}
+
+TEST_F(HloConstantFoldingTest, ComputationCalledThriceOnTwoDifferentConstants) {
+  const std::string hlo_string = R"(
+    HloModule test
+
+    // CHECK-LABEL: %subcomp (
+    // CHECK: constant({15, 15})
+
+    // CHECK-LABEL: %subcomp.clone (
+    // CHECK: constant({25, 25})
+
+    // CHECK-LABEL: %subcomp.clone.1 (
+    // CHECK: constant({25, 25})
+    subcomp {
+      p0 = s32[2] parameter(0)
+      p1 = s32[2] parameter(1)
+      c = s32[2] constant({5, 5})
+      add0 = s32[2] add(p0, c)
+      ROOT add1 = s32[2] add(p1, add0)
+    }
+
+    // CHECK-LABEL: ENTRY %entry (
+    // CHECK: %call1 = s32[2]{0} call(%c10, %p0.1), to_apply=%subcomp
+    // CHECK: %call2 = s32[2]{0} call(%c20, %p0.1), to_apply=%subcomp.clone
+    // CHECK: %call3 = s32[2]{0} call(%c20, %p0.1), to_apply=%subcomp.clone.1
+    ENTRY entry {
+      p0.1 = s32[2] parameter(0)
+      c10 = s32[2] constant({10, 10})
+      c20 = s32[2] constant({20, 20})
+      call1 = s32[2] call(c10, p0.1), to_apply=subcomp
+      call2 = s32[2] call(c20, p0.1), to_apply=subcomp
+      call3 = s32[2] call(c20, p0.1), to_apply=subcomp
+      add1 = s32[2] add(call1, call2)
+      ROOT out = s32[2] add(add1, call3)
+    })";
+
+  {
+    ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+    HloConstantFolding constant_folding;
+    EXPECT_THAT(constant_folding.Run(module.get()), IsOkAndHolds(true));
+  }
+
+  {
+    ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+    FlattenCallGraph flatten;
+    EXPECT_THAT(flatten.Run(module.get()), IsOkAndHolds(true));
+
+    HloConstantFolding constant_folding;
+    EXPECT_THAT(constant_folding.Run(module.get()), IsOkAndHolds(true));
+    EXPECT_THAT(RunFileCheck(module->ToString(), hlo_string),
+                IsOkAndHolds(true));
+  }
+}
+
+TEST_F(HloConstantFoldingTest,
+       ComputationCalledTwiceOnDifferentConstantsSingleArgument) {
+  const std::string hlo_string = R"(
+    HloModule test
+
+    // CHECK-LABEL: %subcomp (
+    // CHECK: constant({5, 5})
+    subcomp {
+      p0 = s32[2] parameter(0)
+      c = s32[2] constant({5, 5})
+      add0 = s32[2] add(p0, c)
+      ROOT add1 = s32[2] add(add0, add0)
+    }
+
+    // CHECK-LABEL: ENTRY %entry (
+    // CHECK: ROOT {{.*}} = s32[2]{0} constant({80, 80})
+    ENTRY entry {
+      c10 = s32[2] constant({10, 10})
+      c20 = s32[2] constant({20, 20})
+      call1 = s32[2] call(c10), to_apply=subcomp
+      call2 = s32[2] call(c20), to_apply=subcomp
+      ROOT out = s32[2] add(call1, call2)
+    })";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  HloConstantFolding constant_folding;
+  EXPECT_THAT(constant_folding.Run(module.get()), IsOkAndHolds(true));
+  EXPECT_THAT(RunFileCheck(module->ToString(), hlo_string), IsOkAndHolds(true));
+}
+
+TEST_F(HloConstantFoldingTest,
+       ComputationCalledTwiceOnConstantAndOnNonConstant) {
+  const std::string hlo_string = R"(
+    HloModule test
+
+    // CHECK-LABEL: %subcomp (
+    // CHECK: constant({15, 15})
+
+    // CHECK-LABEL: %subcomp.clone (
+    // CHECK: constant({5, 5})
+    subcomp {
+      p0 = s32[2] parameter(0)
+      p1 = s32[2] parameter(1)
+      c = s32[2] constant({5, 5})
+      add0 = s32[2] add(p0, c)
+      ROOT add1 = s32[2] add(p1, add0)
+    }
+
+    // CHECK-LABEL: ENTRY %entry (
+    // CHECK: %call1 = s32[2]{0} call(%c10, %p0.1), to_apply=%subcomp
+    // CHECK: %call2 = s32[2]{0} call(%p0.1, %p1.1), to_apply=%subcomp.clone
+    // CHECK: ROOT %out = s32[2]{0} add(%call1, %call2)
+    ENTRY entry {
+      p0.1 = s32[2] parameter(0)
+      p1.1 = s32[2] parameter(1)
+      c10 = s32[2] constant({10, 10})
+      call1 = s32[2] call(c10, p0.1), to_apply=subcomp
+      call2 = s32[2] call(p0.1, p1.1), to_apply=subcomp
+      ROOT out = s32[2] add(call1, call2)
+    })";
+
+  {
+    ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+    HloConstantFolding constant_folding;
+    EXPECT_THAT(constant_folding.Run(module.get()), IsOkAndHolds(true));
+  }
+  {
+    ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+    FlattenCallGraph flatten;
+    EXPECT_THAT(flatten.Run(module.get()), IsOkAndHolds(true));
+
+    HloConstantFolding constant_folding;
+    EXPECT_THAT(constant_folding.Run(module.get()), IsOkAndHolds(true));
+    EXPECT_THAT(RunFileCheck(module->ToString(), hlo_string),
+                IsOkAndHolds(true));
+  }
+}
+
+TEST_F(HloConstantFoldingTest,
+       ComputationCalledTwiceOnConstantAndOnNonConstantSingleArgument) {
+  const std::string hlo_string = R"(
+    HloModule test
+
+    // CHECK-LABEL: %subcomp (
+    // CHECK: constant({5, 5})
+    subcomp {
+      p0 = s32[2] parameter(0)
+      c = s32[2] constant({5, 5})
+      add0 = s32[2] add(p0, c)
+      ROOT add1 = s32[2] add(add0, add0)
+    }
+
+    // CHECK-LABEL: ENTRY %entry (
+    // CHECK: %constant = s32[2]{0} constant({30, 30})
+    // CHECK: %call2 = s32[2]{0} call(%p0.1), to_apply=%subcomp
+    // CHECK: ROOT %out = s32[2]{0} add(%constant, %call2)
+    ENTRY entry {
+      p0.1 = s32[2] parameter(0)
+      c10 = s32[2] constant({10, 10})
+      call1 = s32[2] call(c10), to_apply=subcomp
+      call2 = s32[2] call(p0.1), to_apply=subcomp
+      ROOT out = s32[2] add(call1, call2)
+    })";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  HloConstantFolding constant_folding;
+  EXPECT_THAT(constant_folding.Run(module.get()), IsOkAndHolds(true));
+  EXPECT_THAT(RunFileCheck(module->ToString(), hlo_string), IsOkAndHolds(true));
+}
+
+TEST_F(HloConstantFoldingTest, ComputationCalledTwiceOnSameConstants) {
+  const std::string hlo_string = R"(
+    HloModule test
+
+    // CHECK-LABEL: %subcomp (
+    // CHECK: constant({15, 15})
+    subcomp {
+      p0 = s32[2] parameter(0)
+      p1 = s32[2] parameter(1)
+      c = s32[2] constant({5, 5})
+      add0 = s32[2] add(p0, c)
+      ROOT add1 = s32[2] add(p1, add0)
+    }
+
+    // CHECK-LABEL: ENTRY %entry (
+    // CHECK: %call1 = s32[2]{0} call(%c10, %p0.1), to_apply=%subcomp
+    // CHECK: %call2 = s32[2]{0} call(%c10, %p1.1), to_apply=%subcomp
+    // CHECK: ROOT %out = s32[2]{0} add(%call1, %call2)
+    ENTRY entry {
+      p0.1 = s32[2] parameter(0)
+      p1.1 = s32[2] parameter(1)
+      c10 = s32[2] constant({10, 10})
+      call1 = s32[2] call(c10, p0.1), to_apply=subcomp
+      call2 = s32[2] call(c10, p1.1), to_apply=subcomp
+      ROOT out = s32[2] add(call1, call2)
+    })";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  HloConstantFolding constant_folding;
+  EXPECT_THAT(constant_folding.Run(module.get()), IsOkAndHolds(true));
+  EXPECT_THAT(RunFileCheck(module->ToString(), hlo_string), IsOkAndHolds(true));
+}
+
+TEST_F(HloConstantFoldingTest,
+       ComputationCalledTwiceOnSameConstantsSingleArgument) {
+  const std::string hlo_string = R"(
+    HloModule test
+
+    // CHECK-LABEL: %subcomp (
+    // CHECK: constant({5, 5})
+    subcomp {
+      p0 = s32[2] parameter(0)
+      c = s32[2] constant({5, 5})
+      add0 = s32[2] add(p0, c)
+      ROOT add1 = s32[2] add(add0, add0)
+    }
+
+    // CHECK-LABEL: ENTRY %entry (
+    // CHECK: ROOT {{.*}} = s32[2]{0} constant({60, 60})
+    ENTRY entry {
+      p0.1 = s32[2] parameter(0)
+      c10 = s32[2] constant({10, 10})
+      call1 = s32[2] call(c10), to_apply=subcomp
+      call2 = s32[2] call(c10), to_apply=subcomp
+      ROOT out = s32[2] add(call1, call2)
+    })";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  HloConstantFolding constant_folding;
+  EXPECT_THAT(constant_folding.Run(module.get()), IsOkAndHolds(true));
+  EXPECT_THAT(RunFileCheck(module->ToString(), hlo_string), IsOkAndHolds(true));
+}
+
+TEST_F(HloConstantFoldingTest, ComputationCalledOnceOnConstants) {
+  const std::string hlo_string = R"(
+    HloModule test
+
+    // CHECK-LABEL: %subcomp (
+    // CHECK: constant({15, 15})
+    subcomp {
+      p0 = s32[2] parameter(0)
+      p1 = s32[2] parameter(1)
+      c = s32[2] constant({5, 5})
+      add0 = s32[2] add(p0, c)
+      ROOT add1 = s32[2] add(p1, add0)
+    }
+
+    // CHECK-LABEL: ENTRY %entry (
+    // CHECK: %call1 = s32[2]{0} call(%c10, %p0.1), to_apply=%subcomp
+    // CHECK: ROOT %out = s32[2]{0} negate(%call1)
+    ENTRY entry {
+      p0.1 = s32[2] parameter(0)
+      p1.1 = s32[2] parameter(1)
+      c10 = s32[2] constant({10, 10})
+      call1 = s32[2] call(c10, p0.1), to_apply=subcomp
+      ROOT out = s32[2] negate(call1)
+    })";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  HloConstantFolding constant_folding;
+  EXPECT_THAT(constant_folding.Run(module.get()), IsOkAndHolds(true));
+  EXPECT_THAT(RunFileCheck(module->ToString(), hlo_string), IsOkAndHolds(true));
+}
+
+TEST_F(HloConstantFoldingTest, NestedCallOnConstant) {
+  const std::string hlo_string = R"(
+    HloModule test
+
+    // CHECK-LABEL: %bar (
+    // CHECK-NEXT:    %p0.bar = s32[2]{0} parameter(0)
+    // CHECK-NEXT:    %constant.1 = s32[2]{0} constant({10, 10})
+    // CHECK-NEXT:    %p1.bar = s32[2]{0} parameter(1)
+    // CHECK-NEXT:    ROOT %out.bar = s32[2]{0} add(%constant.1, %p1.bar)
+    bar {
+      p0.bar = s32[2] parameter(0)
+      p1.bar = s32[2] parameter(1)
+      negate.bar = s32[2] negate(p0.bar)
+      ROOT out.bar = s32[2] add(negate.bar, p1.bar)
+    }
+
+    // CHECK-LABEL: %foo (
+    // CHECK-NEXT:    %p0.foo = s32[2]{0} parameter(0)
+    // CHECK-NEXT:    %constant = s32[2]{0} constant({-10, -10})
+    // CHECK-NEXT:    %p1.foo = s32[2]{0} parameter(1)
+    // CHECK-NEXT:    %call.bar = s32[2]{0} call(%constant, %p1.foo), to_apply=%bar
+    // CHECK-NEXT:    ROOT %out.foo = s32[2]{0} negate(%call.bar)
+    foo {
+      p0.foo = s32[2] parameter(0)
+      p1.foo = s32[2] parameter(1)
+      negate.foo = s32[2] negate(p0.foo)
+      call.bar = s32[2] call(negate.foo, p1.foo), to_apply=bar
+      ROOT out.foo = s32[2] negate(call.bar)
+    }
+
+    // CHECK-LABEL: ENTRY %entry (
+    // CHECK-NEXT:    %c10 = s32[2]{0} constant({10, 10})
+    // CHECK-NEXT:    %p0 = s32[2]{0} parameter(0)
+    // CHECK-NEXT:    %call.foo = s32[2]{0} call(%c10, %p0), to_apply=%foo
+    // CHECK-NEXT:    ROOT %out = s32[2]{0} negate(%call.foo)
+    ENTRY entry {
+      p0 = s32[2] parameter(0)
+      c10 = s32[2] constant({10, 10})
+      call.foo = s32[2] call(c10, p0), to_apply=foo
+      ROOT out = s32[2] negate(call.foo)
+    })";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  HloConstantFolding constant_folding;
+  EXPECT_THAT(constant_folding.Run(module.get()), IsOkAndHolds(true));
+  EXPECT_THAT(RunFileCheck(module->ToString(), hlo_string), IsOkAndHolds(true));
+}
+
+TEST_F(HloConstantFoldingTest, NestedCallAndFooCalledTwice) {
+  const std::string hlo_string = R"(
+    HloModule test
+
+    // CHECK-LABEL: %bar (
+    // CHECK-NEXT:    %p0.bar = s32[2]{0} parameter(0)
+    // CHECK-NEXT:    %negate.bar = s32[2]{0} negate(%p0.bar)
+    // CHECK-NEXT:    ROOT %out.bar = s32[2]{0} add(%negate.bar, %negate.bar)
+    bar {
+      p0.bar = s32[2] parameter(0)
+      negate.bar = s32[2] negate(p0.bar)
+      ROOT out.bar = s32[2] add(negate.bar, negate.bar)
+    }
+
+    // CHECK-LABEL: %foo (
+    // CHECK-NEXT:    %p0.foo = s32[2]{0} parameter(0)
+    // CHECK-NEXT:    %constant.2 = s32[2]{0} constant({20, 20})
+    // CHECK-NEXT:    %p1.foo = s32[2]{0} parameter(1)
+    // CHECK-NEXT:    ROOT %out.foo = s32[2]{0} add(%constant.2, %p1.foo)
+    foo {
+      p0.foo = s32[2] parameter(0)
+      p1.foo = s32[2] parameter(1)
+      negate.foo = s32[2] negate(p0.foo)
+      call.bar = s32[2] call(negate.foo), to_apply=bar
+      ROOT out.foo = s32[2] add(call.bar, p1.foo)
+    }
+
+    // CHECK-LABEL: ENTRY %entry (
+    // CHECK-NEXT:    %c10 = s32[2]{0} constant({10, 10})
+    // CHECK-NEXT:    %p0 = s32[2]{0} parameter(0)
+    // CHECK-NEXT:    %call.0 = s32[2]{0} call(%c10, %p0), to_apply=%foo
+    // CHECK-NEXT:    %constant = s32[2]{0} constant({30, 30})
+    // CHECK-NEXT:    ROOT %out = s32[2]{0} add(%call.0, %constant)
+    ENTRY entry {
+      p0 = s32[2] parameter(0)
+      c10 = s32[2] constant({10, 10})
+      call.0 = s32[2] call(c10, p0), to_apply=foo
+      call.1 = s32[2] call(c10, c10), to_apply=foo
+      ROOT out = s32[2] add(call.0, call.1)
+    })";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  HloConstantFolding constant_folding;
+  EXPECT_THAT(constant_folding.Run(module.get()), IsOkAndHolds(true));
+  EXPECT_THAT(RunFileCheck(module->ToString(), hlo_string), IsOkAndHolds(true));
+}
+
+TEST_F(HloConstantFoldingTest, NestedCallWhereOriginalCallerIsFolded) {
+  const std::string hlo_string = R"(
+    HloModule test
+
+    // CHECK-LABEL: %bar (
+    // CHECK: %constant.1 = s32[2]{0} constant({3, 3})
+    bar {
+      p0.bar = s32[2] parameter(0)
+      c1 = s32[2] constant({1, 1})
+      c2 = s32[2] constant({2, 2})
+      c3 = s32[2] add(c1, c2)
+      ROOT out.bar = s32[2] add(p0.bar, c3)
+    }
+
+    foo {
+      p0.foo = s32[2] parameter(0)
+      p1.foo = s32[2] parameter(1)
+      call.bar = s32[2] call(p0.foo), to_apply=bar
+      ROOT out.foo = s32[2] add(call.bar, p1.foo)
+    }
+
+    ENTRY entry {
+      p0 = s32[2] parameter(0)
+      p1 = s32[2] parameter(1)
+      c10 = s32[2] constant({10, 10})
+      call.0 = s32[2] call(c10, p0), to_apply=foo
+      call.1 = s32[2] call(p1, p0), to_apply=foo
+      ROOT out = s32[2] add(call.0, call.1)
+    })";
+
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  HloConstantFolding constant_folding;
+  EXPECT_THAT(constant_folding.Run(module.get()), IsOkAndHolds(true));
+  EXPECT_THAT(RunFileCheck(module->ToString(), hlo_string), IsOkAndHolds(true));
 }
 
 }  // namespace

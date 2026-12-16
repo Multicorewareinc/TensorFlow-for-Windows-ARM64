@@ -446,23 +446,19 @@ CollectedDepsInfo = provider("CollectedDepsInfo", fields = ["tf_collected_deps"]
 # target and return a struct with one field called 'tf_collected_deps'.
 # tf_collected_deps will be the union of the deps of the current target
 # and the tf_collected_deps of the dependencies of this target.
+_COLLECT_DEPS_ATTR_ASPECTS = ["deps", "implementation_deps", "data", "roots"]
+
 def _collect_deps_aspect_impl(target, ctx):  # buildifier: disable=unused-variable
     direct, transitive = [], []
-    all_deps = []
-    if hasattr(ctx.rule.attr, "deps"):
-        all_deps += ctx.rule.attr.deps
-    if hasattr(ctx.rule.attr, "data"):
-        all_deps += ctx.rule.attr.data
-    if hasattr(ctx.rule.attr, "roots"):
-        all_deps += ctx.rule.attr.roots
-    for dep in all_deps:
-        direct.append(dep.label)
-        if CollectedDepsInfo in dep:
-            transitive.append(dep[CollectedDepsInfo].tf_collected_deps)
+    for attr in _COLLECT_DEPS_ATTR_ASPECTS:
+        for dep in getattr(ctx.rule.attr, attr, []):
+            direct.append(dep.label)
+            if CollectedDepsInfo in dep:
+                transitive.append(dep[CollectedDepsInfo].tf_collected_deps)
     return CollectedDepsInfo(tf_collected_deps = depset(direct = direct, transitive = transitive))
 
 collect_deps_aspect = aspect(
-    attr_aspects = ["deps", "data", "roots"],
+    attr_aspects = _COLLECT_DEPS_ATTR_ASPECTS,
     implementation = _collect_deps_aspect_impl,
 )
 
@@ -571,6 +567,10 @@ def custom_op_cc_header_only_library(name, deps = [], includes = [], extra_deps 
         name = name + "_gather",
         deps = deps,
         compatible_with = compatible_with,
+        tags = [
+            "alt_dep=:" + name,
+            "avoid_dep",
+        ],
     )
     _transitive_parameters_library(
         name = name + "_gathered_parameters",
@@ -651,6 +651,23 @@ def tsl_pybind_extension_opensource(
         visibility = ["//visibility:private"],
         testonly = testonly,
     )
+
+    # Standalone tsl_pybind_extension shared libraries hide all symbols except
+    # PyInit_<sname> via the version script above and link their own private
+    # static copy of libc++ / libc++abi when static libc++ linking is used.
+    # Because libc++abi matches std::exception RTTI by pointer identity rather
+    # than strcmp, sharing pybind11::detail::internals with _pywrap_tensorflow
+    # causes exceptions thrown in this module to miss std::exception handlers in
+    # _pywrap_tensorflow's translate_exception ("Caught an unknown exception!").
+    # Setting a per-module PYBIND11_STDLIB gives this extension its own
+    # PYBIND11_INTERNALS_ID and exception translator bound to its local libc++abi.
+    local_defines = local_defines + select({
+        clean_dep("//xla/tsl:macos"): [],
+        clean_dep("//xla/tsl:windows"): [],
+        "//conditions:default": [
+            'PYBIND11_STDLIB=\\"_libcpp_%s\\"' % sname,
+        ],
+    })
 
     if static_deps:
         cc_library_name = so_file + "_cclib"
@@ -803,6 +820,7 @@ def tsl_pybind_extension_opensource(
         deprecation = deprecation,
         restricted_to = restricted_to,
         compatible_with = compatible_with,
+        type_checking = False,
     )
 
 def nvtx_headers():

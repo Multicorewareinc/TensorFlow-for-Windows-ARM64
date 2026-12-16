@@ -21,6 +21,8 @@ cc_library(
         "dot.h",
         "elementwise.cc",
         "elementwise.h",
+        "gated_delta.cc",
+        "gated_delta.h",
         "moe.cc",
         "moe.h",
         "pooling.cc",
@@ -42,11 +44,11 @@ cc_library(
         "//tensorflow/lite:minimal_logging",
         "//tensorflow/lite/core:subgraph",
         "//tensorflow/lite/core/c:common",
-        "//tensorflow/lite/delegates/utils:simple_delegate",
         "//tensorflow/lite/kernels:kernel_util",
         "//tensorflow/lite/types:half",
         "@XNNPACK//ynnpack",
         "@XNNPACK//ynnpack/composites",
+        "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/types:span",
         "@flatbuffers//:runtime_cc",
@@ -92,7 +94,58 @@ cc_test(
         ":attention_model",
         ":ynnpack_delegate",
         "//tensorflow/lite/c:common",
+        "//tensorflow/lite/kernels:test_util",
+        "//tensorflow/lite/schema:schema_fbs",
         "@com_google_googletest//:gtest_main",
+        "@flatbuffers//:runtime_cc",
+    ],
+)
+
+cc_library(
+    name = "gated_delta_model",
+    testonly = True,
+    srcs = ["gated_delta_model.cc"],
+    hdrs = ["gated_delta_model.h"],
+    copts = tflite_copts(),
+    deps = [
+        ":ynnpack_delegate",
+        "//tensorflow/lite:framework",
+        "//tensorflow/lite/c:c_api_types",
+        "//tensorflow/lite/c:common",
+        "//tensorflow/lite/kernels:test_util",
+        "//tensorflow/lite/schema:schema_fbs",
+        "//tensorflow/lite/types:half",
+        "@eigen_archive//:eigen3",
+        "@flatbuffers//:runtime_cc",
+    ],
+)
+
+cc_binary(
+    name = "gated_delta_bench",
+    testonly = True,
+    srcs = ["gated_delta_bench.cc"],
+    copts = tflite_copts(),
+    deps = [
+        ":gated_delta_model",
+        "//tensorflow/lite/c:c_api_types",
+        "//tensorflow/lite/c:common",
+        "//tensorflow/lite/schema:schema_fbs",
+        "@com_google_benchmark//:benchmark_main",
+        "@eigen_archive//:eigen3",
+    ],
+)
+
+cc_test(
+    name = "gated_delta_test",
+    srcs = ["gated_delta_test.cc"],
+    copts = tflite_copts(),
+    deps = [
+        ":gated_delta_model",
+        "//tensorflow/lite/c:c_api_types",
+        "//tensorflow/lite/c:common",
+        "//tensorflow/lite/schema:schema_fbs",
+        "@com_google_googletest//:gtest_main",
+        "@flatbuffers//:runtime_cc",
     ],
 )
 
@@ -102,12 +155,18 @@ cc_test(
     copts = tflite_copts(),
     deps = [
         ":ynnpack_delegate",
+        "//tensorflow/lite:builtin_ops",
         "//tensorflow/lite:framework",
         "//tensorflow/lite/c:c_api_types",
         "//tensorflow/lite/c:common",
+        "//tensorflow/lite/core/api:op_resolver",
+        "//tensorflow/lite/kernels:kernel_util",
         "//tensorflow/lite/kernels:test_util",
         "//tensorflow/lite/schema:schema_fbs",
+        "//tensorflow/lite/types:half",
+        "@com_google_absl//absl/log:absl_check",
         "@com_google_googletest//:gtest_main",
+        "@eigen_archive//:eigen3",
         "@flatbuffers//:runtime_cc",
     ],
 )
@@ -124,6 +183,7 @@ cc_binary(
         "//tensorflow/lite/c:common",
         "//tensorflow/lite/kernels:test_util",
         "//tensorflow/lite/schema:schema_fbs",
+        "@com_google_absl//absl/algorithm:container",
         "@com_google_benchmark//:benchmark_main",
         "@flatbuffers//:runtime_cc",
     ],

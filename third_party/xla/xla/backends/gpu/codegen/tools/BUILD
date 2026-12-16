@@ -54,10 +54,10 @@ cc_library(
         "//xla:status_macros",
         "//xla/backends/gpu/codegen:fusions",
         "//xla/backends/gpu/codegen/emitters:mlir_kernel_emitter",
+        "//xla/backends/gpu/hlo/analysis:hlo_fusion_analysis",
         "//xla/hlo/ir:hlo",
-        "//xla/service/gpu:gpu_device_info_for_tests",
-        "//xla/service/gpu:hlo_fusion_analysis",
         "//xla/stream_executor:device_description",
+        "//xla/stream_executor:gpu_device_info_for_tests",
         "@com_google_absl//absl/status:statusor",
         "@llvm-project//mlir:IR",
         "@llvm-project//mlir:VectorDialect",
@@ -96,10 +96,12 @@ xla_cc_binary(
     ],
     visibility = [":codegen_tests"],
     deps = [
-        "//xla/backends/gpu/codegen/tensor_ir:conversion",
+        "//xla/backends/gpu/codegen/tensor_ir:hlo_to_tensor_ir",
         "//xla/backends/gpu/codegen/tensor_ir:support",
         "//xla/hlo/ir:hlo",
+        "//xla/service/llvm_ir:llvm_util",
         "//xla/tools:hlo_module_loader",
+        "@com_google_absl//absl/status:statusor",
         "@cuda_tile//:CudaTileDialect",
         "@llvm-project//llvm:Support",
         "@llvm-project//mlir:ArithDialect",
@@ -108,9 +110,9 @@ xla_cc_binary(
         "@llvm-project//mlir:Pass",
         "@llvm-project//mlir:Support",
         "@llvm-project//mlir:TranslateLib",
+        "@tensor_ir//:NVTensorIRCompilerOptions",
         "@tensor_ir//:NVTensorIRCudaTilePipelines",
         "@tensor_ir//:NVTensorIRDialect",
-        "@tensor_ir//:NVTensorIRToCudaTileConversion",
     ],
 )
 
@@ -128,16 +130,15 @@ xla_cc_binary(
         "//xla:debug_options_flags",
         "//xla:error_spec",
         "//xla:shape_util",
+        "//xla/backends/gpu/hlo/analysis:hlo_fusion_analysis",
         "//xla/codegen/tools:test_lib",
         "//xla/hlo/analysis:indexing_analysis",
         "//xla/hlo/analysis:indexing_test_utils",
         "//xla/hlo/analysis:symbolic_map",
         "//xla/service:gpu_plugin",
-        "//xla/service/gpu:hlo_fusion_analysis",
         "//xla/tests:hlo_pjrt_interpreter_reference_mixin",
         "//xla/tests:hlo_pjrt_test_base",
         "//xla/tests:pjrt_gpu_client_registry",
-        "//xla/tsl/lib/core:status_test_util",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status",
@@ -147,7 +148,6 @@ xla_cc_binary(
         "@com_google_absl//absl/types:span",
         "@com_google_googletest//:gtest",
         "@llvm-project//llvm:Support",
-        "@tsl//tsl/platform:statusor",
     ] + if_cuda_is_configured([
         "//xla/stream_executor/cuda:all_runtime",
     ]) + if_rocm_is_configured([
@@ -177,6 +177,7 @@ py_binary(
     name = "ncu_rep",
     srcs = ["ncu_rep.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":ncu_rep_lib",
         "@absl_py//absl:app",
@@ -188,6 +189,7 @@ py_library(
     name = "ncu_rep_lib",
     srcs = ["ncu_rep_lib.py"],
     strict_deps = True,
+    type_checking = False,
     deps = ["@absl_py//absl:app"],
 )
 
@@ -195,6 +197,7 @@ py_test(
     name = "ncu_rep_test",
     srcs = ["ncu_rep_test.py"],
     strict_deps = True,
+    type_checking = False,
     deps = [
         ":ncu_rep_lib",
         "@absl_py//absl/testing:absltest",

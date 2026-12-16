@@ -219,6 +219,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_autotune_max_solutions(0);
   opts.set_xla_gpu_blas_max_algorithms(0);
   opts.set_xla_gpu_fusion_autotune_top_k_configs(1);
+  opts.set_xla_cpu_all_gather_combine_threshold_bytes(0);
   opts.set_xla_cpu_multi_thread_eigen(true);
   opts.set_xla_enable_hlo_modules_upload(true);
   opts.set_xla_gpu_cuda_data_dir("./cuda_sdk_lib");
@@ -4192,6 +4193,13 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         debug_options->xla_cpu_collective_timeout_seconds(),
         "Set timeout for CPU collectives"));
     flag_list->push_back(tsl::Flag(
+        "xla_cpu_all_gather_combine_threshold_bytes",
+        int64_setter_for(
+            &DebugOptions::set_xla_cpu_all_gather_combine_threshold_bytes),
+        debug_options->xla_cpu_all_gather_combine_threshold_bytes(),
+        "Maximum result bytes for CPU all-gather combining. Zero disables "
+        "it."));
+    flag_list->push_back(tsl::Flag(
         "xla_keep_shardings_after_spmd",
         bool_setter_for(&DebugOptions::set_xla_keep_shardings_after_spmd),
         debug_options->xla_keep_shardings_after_spmd(),
@@ -4433,10 +4441,11 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         bool_setter_for(
             &DebugOptions::set_xla_gpu_experimental_dot_reduce_scatter_rewrite),
         debug_options->xla_gpu_experimental_dot_reduce_scatter_rewrite(),
-        "Exchange BF16 batched-dot operands to produce a gradient shard "
-        "directly, including across NVLink domains, when the estimated "
-        "traffic savings are at least 75% and 128 MiB per partition. Allows "
-        "reassociating the dot and collective sum."));
+        "Exchange BF16, F16, F32, or F64 batched-dot operands to produce a "
+        "gradient shard directly, including across NVLink domains, when the "
+        "estimated traffic savings are at least 75% and 128 MiB per partition. "
+        "Reassociating the dot and collective sum can change floating-point "
+        "rounding and overflow."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_experimental_enable_horizontal_fusion",
         bool_setter_for(

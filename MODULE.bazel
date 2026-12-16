@@ -29,6 +29,8 @@ single_version_override(
         "//third_party/py:rules_python_freethreaded.patch",
         "//third_party/py:rules_python_scope.patch",
         "//third_party/py:rules_python_windows_long_path.patch",
+        # Skip pip hubs for Python versions with no host interpreter (3.10 on Windows ARM64).
+        "//third_party/py:rules_python_skip_missing_interpreter.patch",
     ],
     version = "2.4.5",
 )
@@ -48,6 +50,7 @@ single_version_override(
         "//third_party/protobuf:bazel9.patch",
         "//third_party/protobuf:protobuf_arena.patch",
         "//third_party/protobuf:fix_message_lite_incomplete_type.patch",
+        "//third_party/protobuf:upb_arm64_asm_windows.patch",
         # The following patch is needed to fix package loading for `bazel query "deps(//xla/...)"`.
         "//third_party/protobuf:fix_python_dist_package.patch",
     ],
@@ -65,6 +68,10 @@ single_version_override(
 bazel_dep(name = "crc32c", version = "1.1.0", repo_name = "com_github_google_crc32c")
 bazel_dep(name = "brotli", version = "1.1.0", repo_name = "org_brotli")
 bazel_dep(name = "rules_cc", version = "0.2.25")
+
+# Expose the auto-configured local C++ toolchains for the Windows ARM64 clang-cl build.
+cc_configure = use_extension("@rules_cc//cc:extensions.bzl", "cc_configure_extension")
+use_repo(cc_configure, "local_config_cc")
 bazel_dep(name = "curl", version = "8.22.0")
 
 bazel_dep(name = "rules_webtesting", version = "0.4.1", dev_dependency = True, repo_name = "io_bazel_rules_webtesting")

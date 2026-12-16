@@ -1,0 +1,24 @@
+diff --git a/python/private/pypi/hub_builder.bzl b/python/private/pypi/hub_builder.bzl
+--- a/python/private/pypi/hub_builder.bzl
++++ b/python/private/pypi/hub_builder.bzl
+@@ -179,6 +179,20 @@
+         ))
+         return
+ 
++    if (not pip_attr.python_interpreter_target and not pip_attr.python_interpreter and
++        "python_{}_host".format(python_version.replace(".", "_")) not in self._available_interpreters):
++        # There is no host interpreter for this Python version on this platform
++        # (e.g. Python 3.10 on Windows ARM64), so do not create packages for it.
++        self._logger.info(lambda: (
++            "Ignoring pip python version '{version}' for hub '{hub}' in module " +
++            "'{module}' because there is no host interpreter for it."
++        ).format(
++            hub = self.name,
++            module = self.module_name,
++            version = python_version,
++        ))
++        return
++
+     _set_get_index_urls(self, module_ctx, pip_attr)
+     self._platforms[python_version] = _platforms(
+         module_ctx,

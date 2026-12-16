@@ -174,7 +174,7 @@ google-pasta==0.2.0 \
     --hash=sha256:b32482794a366b5366a32c92a9a9201b107821889935a02b3e51f6b432ea84ed \
     --hash=sha256:c9f2c8dfc8f96d0d5808299920721be30c9eec37f2389f28904f454565c8a16e
     # via -r ci/official/requirements_updater/requirements.in
-grpcio==1.80.0 ; python_version == "3.14" \
+grpcio==1.80.0 ; python_version == "3.14" and ((platform_machine != 'ARM64' and platform_machine != 'aarch64') or sys_platform != 'win32') \
     --hash=sha256:00168469238b022500e486c1c33916acf2f2a9b2c022202cf8a1885d2e3073c1 \
     --hash=sha256:02e64bb0bb2da14d947a49e6f120a75e947250aebe65f9629b62bb1f5c14e6e9 \
     --hash=sha256:05d55e1798756282cddd52d56c896b3e7d673e3a8798c2f1cd05ba249a3bb4de \
@@ -287,7 +287,7 @@ idna==3.15 \
     --hash=sha256:048adeaf8c2d788c40fee287673ccaa74c24ffd8dcf09ffa555a2fbb59f10ac8 \
     --hash=sha256:ca962446ea538f7092a95e057da437618e886f4d349216d2b1e294abfdb65fdc
     # via requests
-jax==0.4.7 \
+jax==0.4.7 ; (sys_platform != 'win32' or (platform_machine != 'ARM64' and platform_machine != 'aarch64')) \
     --hash=sha256:5e7002d74db25f97c99b979d4ba1233b1ef26e1597e5fc468ad11d1c8a9dc4f8
     # via -r ci/official/requirements_updater/requirements.in
 keras-nightly==3.12.0.dev2025100703 \
@@ -306,7 +306,7 @@ libclang==18.1.1 \
     --hash=sha256:c533091d8a3bbf7460a00cb6c1a71da93bffe148f172c7d03b1c31fbf8aa2a0b \
     --hash=sha256:cf4a99b05376513717ab5d82a0db832c56ccea4fd61a69dbb7bccf2dfb207dbe
     # via -r ci/official/requirements_updater/requirements.in
-lit==17.0.6 \
+lit==17.0.6 ; (sys_platform != 'win32' or (platform_machine != 'ARM64' and platform_machine != 'aarch64')) \
     --hash=sha256:dfa9af9b55fc4509a56be7bf2346f079d7f4a242d583b9f2e0b078fd0abae31b
     # via -r ci/official/requirements_updater/requirements.in
 markdown==3.10.2 \
@@ -552,7 +552,7 @@ nvidia-cublas==13.7.0.27 \
     #   -r ci/official/requirements_updater/nvidia-requirements.txt
     #   nvidia-cudnn-cu13
     #   nvidia-cusolver
-nvidia-cublas-cu12==12.5.3.2 \
+nvidia-cublas-cu12==12.5.3.2 ; ((platform_machine != 'ARM64' and platform_machine != 'aarch64') or sys_platform != 'win32') \
     --hash=sha256:4960f3dc5f39699acadf76fa6d94b10a2a00f2956c2c442efa299fb22b0748f3 \
     --hash=sha256:7d0191251180de606023d396b94d66f66470a0ae96d1dbb906c7656ea0f71eda \
     --hash=sha256:ca070ad70e9fa6654084575d01bd001f30cc4665e33d4bb9fc8e0f321caa034b
@@ -581,7 +581,7 @@ nvidia-cuda-cupti==13.4.58 \
     #   -c ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-requirements.txt
-nvidia-cuda-cupti-cu12==12.5.82 \
+nvidia-cuda-cupti-cu12==12.5.82 ; ((platform_machine != 'ARM64' and platform_machine != 'aarch64') or sys_platform != 'win32') \
     --hash=sha256:4f835281cf492e2bedd153f5c3de9da8f1d775a419468305e64ce73b3b0c6dc3 \
     --hash=sha256:bde77a5feb66752ec61db2adfe47f56b941842825b4c7e2068aff27c9d107953 \
     --hash=sha256:d32c06490c6ba35c4323730820c7d0c4c126c04ed58d2f57275adb8d54b138fe
@@ -598,7 +598,7 @@ nvidia-cuda-nvcc==13.4.59 \
     #   -c ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-requirements.txt
-nvidia-cuda-nvcc-cu12==12.5.82 \
+nvidia-cuda-nvcc-cu12==12.5.82 ; ((platform_machine != 'ARM64' and platform_machine != 'aarch64') or sys_platform != 'win32') \
     --hash=sha256:6eaa264da57a893ae7606dd80b169d9783444af941697822cb82c8379ffc4957 \
     --hash=sha256:ab02fe922cee01235b7950f045042219fe83e15aceb4cd3c1d36db30b034dec7 \
     --hash=sha256:b03e545b8e8c3ce7ebcd7fc44063180ff52ff01d064ece2127ed90a04ef12cd0
@@ -616,7 +616,7 @@ nvidia-cuda-nvrtc==13.4.59 \
     #   -r ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-requirements.txt
     #   nvidia-cublas
-nvidia-cuda-nvrtc-cu12==12.5.82 \
+nvidia-cuda-nvrtc-cu12==12.5.82 ; ((platform_machine != 'ARM64' and platform_machine != 'aarch64') or sys_platform != 'win32') \
     --hash=sha256:3dbd97b0104b4bfbc3c4f8c79cd2496307c89c43c29a9f83125f1d76296ff3fd \
     --hash=sha256:5bb6a0eb01d4974bb7ca3d48bd3859472debb3c3057a5e7de2b08fbdf35eed7e \
     --hash=sha256:e5db37e990056c70953b7772dd778336ef9da0a0b5bb28f9f2a61c2e42b51d78
@@ -634,7 +634,7 @@ nvidia-cuda-runtime==13.4.49 \
     #   -r ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-requirements.txt
     #   nvidia-cuda-nvcc
-nvidia-cuda-runtime-cu12==12.5.82 \
+nvidia-cuda-runtime-cu12==12.5.82 ; ((platform_machine != 'ARM64' and platform_machine != 'aarch64') or sys_platform != 'win32') \
     --hash=sha256:0fd5fbca289bceb9f0690aa9858f06187b554fdeb7e2711dfd5bb3ce58900b46 \
     --hash=sha256:3e79a060e126df40fd3a068f3f787eb000fa51b251ec6cd97d09579632687115 \
     --hash=sha256:71f015dbf9df05dd71f7480132c6ebf47a6ceb2ab53d7db8e08e4b30ebb87e14
@@ -642,7 +642,7 @@ nvidia-cuda-runtime-cu12==12.5.82 \
     #   -c ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-requirements.txt
-nvidia-cudnn-cu12==9.10.2.21 \
+nvidia-cudnn-cu12==9.10.2.21 ; ((platform_machine != 'ARM64' and platform_machine != 'aarch64') or sys_platform != 'win32') \
     --hash=sha256:949452be657fa16687d0930933f032835951ef0892b37d2d53824d1a84dc97a8 \
     --hash=sha256:c6288de7d63e6cf62988f0923f96dc339cea362decb1bf5b3141883392a7d65e \
     --hash=sha256:c9132cc3f8958447b4910a1720036d9eff5928cc3179b0a51fb6d167c6cc87d8
@@ -650,7 +650,7 @@ nvidia-cudnn-cu12==9.10.2.21 \
     #   -c ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-requirements.txt
-nvidia-cudnn-cu13==9.12.0.46 \
+nvidia-cudnn-cu13==9.12.0.46 ; ((platform_machine != 'ARM64' and platform_machine != 'aarch64') or sys_platform != 'win32') \
     --hash=sha256:171f7a41a9ddff4a82b158b44daa003701b9681f202b0e57c2d8fd47e13b0de3 \
     --hash=sha256:62e8441f9693547fe72108b1974fb82fde9a89d6dcb7b7d117ce8969d08e08e3 \
     --hash=sha256:f3befad533e234069eb61ae0d12cb7aa8af0ccf36f28c1d4273cc0005d990de0
@@ -667,7 +667,7 @@ nvidia-cufft==12.4.0.34 \
     #   -c ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-requirements.txt
-nvidia-cufft-cu12==11.2.3.61 \
+nvidia-cufft-cu12==11.2.3.61 ; ((platform_machine != 'ARM64' and platform_machine != 'aarch64') or sys_platform != 'win32') \
     --hash=sha256:4a8f6f0ce93c52a50ee83422a80472b5f376054a63f38532d0eab4007e7ef28b \
     --hash=sha256:6d45b48a5ee7599e57131129cda2c58544d9b78b95064d3ec3e5c6b96e2b58cc \
     --hash=sha256:9a6e8df162585750f61983a638104a48c756aa13f9f48e19ab079b38e3c828b8
@@ -684,7 +684,7 @@ nvidia-curand==10.4.4.49 \
     #   -c ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-requirements.txt
-nvidia-curand-cu12==10.3.6.82 \
+nvidia-curand-cu12==10.3.6.82 ; ((platform_machine != 'ARM64' and platform_machine != 'aarch64') or sys_platform != 'win32') \
     --hash=sha256:0631ba65231260ad832ce233ddda57e7b3b7158eabf000d78e46cbb5bd5b7aae \
     --hash=sha256:2823fb27de4e44dbb22394a6adf53aa6e1b013aca0f8c22867d1cfae58405536 \
     --hash=sha256:36aabeb5990297bbce3df324ea7c7c13c3aabb140c86d50ab3b23e4ec61672f1
@@ -701,7 +701,7 @@ nvidia-cusolver==12.3.2.15 \
     #   -c ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-requirements.txt
-nvidia-cusolver-cu12==11.6.3.83 \
+nvidia-cusolver-cu12==11.6.3.83 ; ((platform_machine != 'ARM64' and platform_machine != 'aarch64') or sys_platform != 'win32') \
     --hash=sha256:1b8b77d2fe8abe72bb722dafb708cceaeb81f1a03999477f20b33b34f46ab885 \
     --hash=sha256:6224732963cba312a84c78114b9a38c4ffabb2e2a6a120923ac99ba6f895c8cf \
     --hash=sha256:93cfafacde4428b71778eeb092ec615a02a3d05404da1bcf91c53e3fa1bce42b
@@ -719,7 +719,7 @@ nvidia-cusparse==12.8.6.49 \
     #   -r ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-requirements.txt
     #   nvidia-cusolver
-nvidia-cusparse-cu12==12.5.1.3 \
+nvidia-cusparse-cu12==12.5.1.3 ; ((platform_machine != 'ARM64' and platform_machine != 'aarch64') or sys_platform != 'win32') \
     --hash=sha256:016df8e993c437e8301e62739f01775cba988fd5253cd4c64173f8e8d2f8e752 \
     --hash=sha256:33520db374e2f5ebc976d6faa1852b98c398a57e6f71150fe59705928596ffd1 \
     --hash=sha256:7b97fd01f0a61628af99d0efd52132fccc8c18fc5c509f13802dccf0574a19c2
@@ -728,14 +728,14 @@ nvidia-cusparse-cu12==12.5.1.3 \
     #   -r ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-requirements.txt
     #   nvidia-cusolver-cu12
-nvidia-nccl-cu12==2.30.7 \
+nvidia-nccl-cu12==2.30.7 ; ((platform_machine != 'ARM64' and platform_machine != 'aarch64') or sys_platform != 'win32') \
     --hash=sha256:03ecd776fd1d58fd2c9a0a687dcf8db9ecd0057382dba646fa3d65786d4a9ea1 \
     --hash=sha256:8ce1b8213f61f2bfac132e6df890af6450b77cbd140c6ce4e98cb0c2d8e678c9
     # via
     #   -c ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-requirements.txt
-nvidia-nccl-cu13==2.30.7 \
+nvidia-nccl-cu13==2.30.7 ; ((platform_machine != 'ARM64' and platform_machine != 'aarch64') or sys_platform != 'win32') \
     --hash=sha256:ca786ffa5a647c75d4d1f5cc72a6c4f537947e2ba8823d7c8aaf768e7a7b9f77 \
     --hash=sha256:cefa7fdb9710efd0f39c5f1be1d61ff6fc9a996c451265bd7fbdcf9455ed4b50
     # via
@@ -754,7 +754,7 @@ nvidia-nvjitlink==13.4.52 \
     #   nvidia-cufft
     #   nvidia-cusolver
     #   nvidia-cusparse
-nvidia-nvjitlink-cu12==12.5.82 \
+nvidia-nvjitlink-cu12==12.5.82 ; ((platform_machine != 'ARM64' and platform_machine != 'aarch64') or sys_platform != 'win32') \
     --hash=sha256:98103729cc5226e13ca319a10bbf9433bbbd44ef64fe72f45f067cacc14b8d27 \
     --hash=sha256:e782564d705ff0bf61ac3e1bf730166da66dd2fe9012f111ede5fc49b64ae697 \
     --hash=sha256:f9b37bc5c8cf7509665cb6ada5aaa0ce65618f2332b7d3e78e9790511f111212
@@ -765,14 +765,14 @@ nvidia-nvjitlink-cu12==12.5.82 \
     #   nvidia-cufft-cu12
     #   nvidia-cusolver-cu12
     #   nvidia-cusparse-cu12
-nvidia-nvshmem-cu12==3.2.5 \
+nvidia-nvshmem-cu12==3.2.5 ; ((platform_machine != 'ARM64' and platform_machine != 'aarch64') or sys_platform != 'win32') \
     --hash=sha256:2f5798d65f1a08f9878aae17cf4d3dcbfe884d1f12cf170556cd40f2be90ca96 \
     --hash=sha256:e076957d5cc72e51061a04f2d46f55df477be53e8a55d0d621be08f7aefe1d00
     # via
     #   -c ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-constraints.txt
     #   -r ci/official/requirements_updater/nvidia-requirements.txt
-nvidia-nvshmem-cu13==3.3.20 \
+nvidia-nvshmem-cu13==3.3.20 ; ((platform_machine != 'ARM64' and platform_machine != 'aarch64') or sys_platform != 'win32') \
     --hash=sha256:d40818fd6f1267c306df06f943b66b4b95a554f1b8dc7da81e0232266f868945 \
     --hash=sha256:e9d4bd6a01e6a2745903b5b7347fce5b0dddee0db95950fba313dd47c6990b5b
     # via

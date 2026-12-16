@@ -429,6 +429,15 @@ config_setting(
 )
 
 config_setting(
+    name = "windows_aarch64",
+    constraint_values = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:windows",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
     name = "no_tensorflow_py_deps",
     define_values = {"no_tensorflow_py_deps": "true"},
     visibility = ["//visibility:public"],
@@ -1745,7 +1754,10 @@ py_strict_library(
         "//tensorflow/python:no_contrib",
         "//tensorflow/python/profiler:profiler_client",
         "@pypi//keras_nightly",
-        "@pypi//tb_nightly",
-    ],
+    ] + select({
+        # tb-nightly requires grpcio, which has no Windows ARM64 wheel.
+        ":windows_aarch64": [],
+        "//conditions:default": ["@pypi//tb_nightly"],
+    }),
 )
 # copybara:comment_end

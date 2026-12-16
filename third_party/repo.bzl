@@ -83,7 +83,12 @@ def _tf_http_archive_impl(ctx):
                     ctx.patch(patch_file, strip = 1)
 
         for cmd in ctx.attr.patch_cmds:
-            res = ctx.execute(["bash", "-c", cmd])
+            # On Windows a bare `bash` can resolve to the WSL stub in System32,
+            # so honor BAZEL_SH (set to MSYS2 bash) when it is provided.
+            bash = ctx.os.environ.get("BAZEL_SH", "bash")
+            if "windows" in ctx.os.name:
+                cmd = "export PATH=/usr/bin:/bin:$PATH; " + cmd
+            res = ctx.execute([bash, "-c", cmd])
             if res.return_code != 0:
                 fail("patch_cmds failed: %s\n%s" % (cmd, res.stderr))
 

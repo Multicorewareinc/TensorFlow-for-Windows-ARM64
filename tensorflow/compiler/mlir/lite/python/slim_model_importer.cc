@@ -318,6 +318,11 @@ absl::StatusOr<OwningOpRef<ModuleOp>> LoadSlimModel(
     }
   }
 
+  // Weight injection: open the (optional) weights file with a portable
+  // std::ifstream. This intentionally avoids POSIX open()/fstat()/pread()
+  // (previously <fcntl.h>/<sys/stat.h>/<unistd.h>) so the same source
+  // compiles under clang-cl/MSVC on Windows (including Windows ARM64) as
+  // well as under Linux toolchains.
   llvm::SmallString<128> weights_path_buf(
       llvm::StringRef(model_dir.data(), model_dir.size()));
   llvm::sys::path::append(weights_path_buf, "params.bin");
@@ -346,6 +351,13 @@ absl::StatusOr<OwningOpRef<ModuleOp>> LoadSlimModel(
 #endif
     if (!status.ok()) return status;
   }
+  // If the weights file does not exist, std::ifstream simply fails to open
+  // (is_open() == false) and weight injection is skipped, matching the
+  // previous ENOENT-tolerant behavior. Any other open failure is likewise
+  // treated as "no weights file present," consistent with the original
+  // POSIX errno-based check which only distinguished ENOENT from other
+  // errors for logging purposes and did not surface non-ENOENT open
+  // failures as fatal either.
 
   const auto* sig_inputs = metadata_obj->getObject("signature_inputs");
   const auto* sig_outputs = metadata_obj->getObject("signature_outputs");

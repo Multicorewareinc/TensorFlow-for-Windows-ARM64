@@ -1,0 +1,111 @@
+name: Build TensorFlow Windows ARM64 Wheel
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Bazel target to build
+        default: //tensorflow/tools/pip_package:wheel
+
+jobs:
+  build-windows-arm64:
+    runs-on: [self-hosted, Windows, ARM64]
+    timeout-minutes: 720
+    env:
+      HERMETIC_PYTHON_VERSION: "3.13"
+      TF_PYTHON_VERSION: "3.13"
+      TOOLS: C:\tf-tools
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      # Python 3.13 ARM64 (already installed on the runner).
+      - name: Locate Python 3.13 ARM64
+        shell: pwsh
+        run: |
+          $py = @(
+            "C:\Program Files\Python\Python313-arm64",
+            "$env:LOCALAPPDATA\Programs\Python\Python313-arm64"
+          ) | Where-Object { Test-Path "$_\python.exe" } | Select-Object -First 1
+          if (-not $py) { throw "Python 3.13 ARM64 was not found." }
+          Add-Content $env:GITHUB_PATH $py
+          Add-Content $env:GITHUB_PATH "$py\Scripts"
+          Add-Content $env:GITHUB_ENV "PYTHON_BIN_PATH=$($py -replace '\\','/')/python.exe"
+          & "$py\python.exe" -c "import platform,sys; print(sys.executable, platform.machine())"
+
+      # Bazelisk reads .bazelversion, so the build uses master's Bazel.
+      - name: Install Bazelisk
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "$env:TOOLS\bazel" | Out-Null
+          if (-not (Test-Path "$env:TOOLS\bazel\bazel.exe")) {
+            Invoke-WebRequest https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-windows-arm64.exe -OutFile "$env:TOOLS\bazel\bazel.exe"
+          }
+          Add-Content $env:GITHUB_PATH "$env:TOOLS\bazel"
+          & "$env:TOOLS\bazel\bazel.exe" --version
+
+      # The LLVM installer needs elevation, so unpack it with 7-Zip instead.
+      - name: Install LLVM 21.1.8
+        shell: pwsh
+        run: |
+          $dir = "$env:TOOLS\llvm"
+          if (-not (Test-Path "$dir\bin\clang-cl.exe")) {
+            $installer = "$env:TOOLS\LLVM-21.1.8-woa64.exe"
+            New-Item -ItemType Directory -Force $env:TOOLS | Out-Null
+            Invoke-WebRequest https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/LLVM-21.1.8-woa64.exe -OutFile $installer
+            & "C:\Program Files\7-Zip\7z.exe" x $installer "-o$dir" -y | Out-Null
+          }
+          Add-Content $env:GITHUB_ENV "BAZEL_LLVM=$($dir -replace '\\','/')"
+          Add-Content $env:GITHUB_PATH "$dir\bin"
+          & "$dir\bin\clang.exe" --version
+
+      - name: Verify build environment
+        shell: pwsh
+        run: |
+          "PROCESSOR_ARCHITECTURE=$env:PROCESSOR_ARCHITECTURE"
+          python --version
+          bazel --version
+          Get-Command bash -All | Select-Object Source
+          git --version
+
+      - name: Build TensorFlow wheel
+        shell: pwsh
+        run: |
+          $env:BAZEL_SH = "C:/msys64/usr/bin/bash.exe"
+          # MSYS2 first so repository rules run MSYS2 bash, not the WSL stub.
+          $env:Path = "C:\msys64\usr\bin;" + $env:Path
+          # Windows' installer detection treats manifest-less executables with
+          # "setup" in the name (modify_setup_py_binary.exe) as needing elevation.
+          # Non-admin runners need RunAsInvoker, and Bazel actions must inherit it.
+          $env:__COMPAT_LAYER = "RunAsInvoker"
+          # Bazel's JVM wedges here with virtual threads enabled, so turn them off.
+          bazel --output_user_root=C:/b2 `
+            --host_jvm_args=-Djava.lang.Thread.allowVirtualThreads=false `
+            build `
+            --config=release_cpu_windows_arm64 `
+            --action_env=__COMPAT_LAYER=RunAsInvoker `
+            --host_action_env=__COMPAT_LAYER=RunAsInvoker `
+            --experimental_worker_for_repo_fetching=off `
+            --repo_env=HERMETIC_PYTHON_VERSION=3.13 `
+            --repo_env=TF_PYTHON_VERSION=3.13 `
+            --verbose_failures `
+            ${{ inputs.target || '//tensorflow/tools/pip_package:wheel' }}
+
+      - name: Verify generated wheel
+        if: success() && (inputs.target == '' || inputs.target == '//tensorflow/tools/pip_package:wheel')
+        shell: pwsh
+        run: |
+          $wheels = Get-ChildItem bazel-bin\tensorflow\tools\pip_package\wheel_house -Filter *.whl -Recurse
+          if (-not $wheels) { throw "No wheel was generated." }
+          $wheels | ForEach-Object { $_.FullName }
+
+      - name: Upload TensorFlow Windows ARM64 wheel
+        if: success() && (inputs.target == '' || inputs.target == '//tensorflow/tools/pip_package:wheel')
+        uses: actions/upload-artifact@v4
+        with:
+          name: tensorflow-windows-arm64-wheel
+          path: bazel-bin/tensorflow/tools/pip_package/wheel_house/*.whl
+          if-no-files-found: error
+          retention-days: 14

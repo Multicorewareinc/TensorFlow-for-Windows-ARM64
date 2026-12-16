@@ -50,6 +50,7 @@ single_version_override(
         "//third_party/protobuf:bazel9.patch",
         "//third_party/protobuf:protobuf_arena.patch",
         "//third_party/protobuf:fix_message_lite_incomplete_type.patch",
+        "//third_party/protobuf:upb_arm64_asm_windows.patch",
         # The following patch is needed to fix package loading for `bazel query "deps(//xla/...)"`.
         "//third_party/protobuf:fix_python_dist_package.patch",
     ],

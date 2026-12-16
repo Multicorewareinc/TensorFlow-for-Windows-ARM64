@@ -70,6 +70,15 @@ jobs:
           Get-Command bash -All | Select-Object Source
           git --version
 
+      # local_config_git caches the branch name it first saw, and Bazel does not
+      # refetch it when the runner builds a different branch, which fails the
+      # version_info.h genrule. Drop it so it is regenerated for this checkout.
+      - name: Reset cached git spec
+        shell: pwsh
+        run: |
+          Get-ChildItem "C:\b2\*\external" -Filter "*local_config_git*" -ErrorAction SilentlyContinue |
+            Remove-Item -Recurse -Force
+
       - name: Build TensorFlow wheel
         shell: pwsh
         run: |

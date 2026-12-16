@@ -76,6 +76,9 @@ jobs:
       - name: Reset cached git spec
         shell: pwsh
         run: |
+          # Stop the server first: it keeps fetched repos in memory and would
+          # fail with "BUILD file not found" if the files vanish underneath it.
+          bazel --output_user_root=C:/b2 shutdown
           Get-ChildItem "C:\b2\*\external" -Filter "*local_config_git*" -ErrorAction SilentlyContinue |
             Remove-Item -Recurse -Force
 

@@ -1754,7 +1754,10 @@ py_strict_library(
         "//tensorflow/python:no_contrib",
         "//tensorflow/python/profiler:profiler_client",
         "@pypi//keras_nightly",
-        "@pypi//tb_nightly",
-    ],
+    ] + select({
+        # tb-nightly requires grpcio, which has no Windows ARM64 wheel.
+        ":windows_aarch64": [],
+        "//conditions:default": ["@pypi//tb_nightly"],
+    }),
 )
 # copybara:comment_end
